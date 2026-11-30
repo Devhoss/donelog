@@ -199,6 +199,12 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
   const onSheetTouchMove = (e: React.TouchEvent) => {
     if (dragStart.current === null) return;
     const dy = e.touches[0].clientY - dragStart.current;
+    // The gesture may have started at the top and then scrolled: only drag
+    // while the body is still pinned to its first line.
+    if (dy > 0 && (bodyRef.current?.scrollTop ?? 0) > 0) {
+      setDragY(0);
+      return;
+    }
     setDragY(dy > 0 ? dy : 0);
   };
   const onSheetTouchEnd = () => {
@@ -488,7 +494,7 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
           </button>
         </div>
-        <div ref={bodyRef} style={{ padding: 18, overflowY: 'auto', flex: 1 }}>{body}</div>
+        <div ref={bodyRef} className="sheet-body" style={{ padding: 18 }}>{body}</div>
       </aside>
     </>
   );

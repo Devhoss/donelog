@@ -288,7 +288,8 @@ select.sel{padding:6px 10px;border-radius:var(--r-s);border:1px solid var(--line
 /* ---------- drawers / sheets / modals (shared) ---------- */
 .drawer-scrim{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:40;display:grid;place-items:center;padding:14px}
 .drawer{position:fixed;top:0;right:0;bottom:0;width:min(430px,94vw);background:var(--surface,#12151B);border-left:1px solid var(--line);z-index:50;overflow:auto;padding:18px}
-.sheet{position:fixed;left:0;right:0;bottom:0;max-height:88vh;background:var(--surface,#12151B);border-top:1px solid var(--line);border-radius:18px 18px 0 0;z-index:50;overflow:auto;padding:18px}
+.sheet{position:fixed;left:0;right:0;bottom:0;max-height:88vh;background:var(--surface,#12151B);border-top:1px solid var(--line);border-radius:18px 18px 0 0;z-index:50;overflow:hidden;padding:18px;display:flex;flex-direction:column}
+.sheet-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 .sheet::before{content:"";display:block;width:40px;height:4px;border-radius:4px;background:var(--line);margin:0 auto 12px}
 .modal{width:min(520px,96vw);max-height:86vh;overflow:auto;border:1px solid var(--line);border-radius:var(--r-l);
   background:var(--ink-1);box-shadow:var(--shadow);padding:0}
