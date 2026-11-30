@@ -145,7 +145,13 @@ export function App() {
     window.setTimeout(() => document.getElementById('topbar-search')?.focus(), 60);
   }, []);
 
-  const navigate = useCallback((v: View) => setView(v), []);
+  const navigate = useCallback((v: View) => {
+    setView(v);
+    if (v !== 'today') {
+      document.getElementById('topbar-search')?.blur();
+      setSearchOpen(false);
+    }
+  }, []);
 
   const applyView = useCallback((sv: SavedView) => {
     setViewRequest({ view: sv, nonce: Date.now() });
