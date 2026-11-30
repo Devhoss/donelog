@@ -330,9 +330,12 @@ export function App() {
             />
             <span className="kbd">/</span>
           </div>
+          <button className="search-icon-only" onClick={focusSearch} aria-label="Search the whole ledger">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg>
+          </button>
           <span className={`sync ${queued ? 'off' : ''}`} title="Sync status">
             <span className="led" />
-            {queued ? `queued ${queued}` : 'synced'}{syncedAt ? ` ${syncedAt.slice(11, 16)}` : ''}
+            {queued ? `queued ${queued}` : 'synced'}{syncedAt ? ` ${new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(syncedAt))}` : ''}
           </span>
           <button className="btn ghost" onClick={() => setShortcutsOpen(true)}>Shortcuts</button>
           <button className="btn primary" onClick={focusCapture}>New item <span className="kbd">N</span></button>
