@@ -59,14 +59,27 @@ func (s *Store) fmtDateTime(rfc string) string {
 }
 
 type mdTask struct {
-	id     int64
-	title  string
-	cat    string
-	notes  string
-	ts     string
-	reason string
-	dueAt  string
-	flag   string
+	id        int64
+	title     string
+	cat       string
+	notes     string
+	ts        string
+	reason    string
+	dueAt     string
+	flag      string
+	location  string
+	locationU string
+}
+
+func writeMDLocation(b *strings.Builder, t mdTask) {
+	if strings.TrimSpace(t.location) == "" {
+		return
+	}
+	if t.locationU != "" {
+		fmt.Fprintf(b, "  📍 [%s](%s)\n", t.location, t.locationU)
+	} else {
+		fmt.Fprintf(b, "  📍 %s\n", t.location)
+	}
 }
 
 func (s *Store) ExportMarkdown(userID int64, monthStr string) (string, error) {
@@ -90,7 +103,7 @@ func (s *Store) ExportMarkdown(userID int64, monthStr string) (string, error) {
 
 	query := func(where string, args ...any) ([]mdTask, error) {
 		args = append([]any{userID, userID}, args...)
-		rows, err := s.DB.Query(`SELECT tasks.id,tasks.title,COALESCE(categories.name,''),tasks.notes,COALESCE(tasks.completed_at,''),COALESCE(tasks.abandoned_reason,''),COALESCE(tasks.abandoned_at,''),COALESCE(tasks.due_at,''),tasks.updated_at FROM tasks LEFT JOIN categories ON categories.id=tasks.category_id AND categories.user_id=? WHERE tasks.user_id=? AND `+where+` ORDER BY tasks.id ASC`, args...)
+		rows, err := s.DB.Query(`SELECT tasks.id,tasks.title,COALESCE(categories.name,''),tasks.notes,COALESCE(tasks.completed_at,''),COALESCE(tasks.abandoned_reason,''),COALESCE(tasks.abandoned_at,''),COALESCE(tasks.due_at,''),tasks.updated_at,COALESCE(tasks.location,''),COALESCE(tasks.location_url,'') FROM tasks LEFT JOIN categories ON categories.id=tasks.category_id AND categories.user_id=? WHERE tasks.user_id=? AND `+where+` ORDER BY tasks.id ASC`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -100,7 +113,7 @@ func (s *Store) ExportMarkdown(userID int64, monthStr string) (string, error) {
 			var m mdTask
 			var updated string
 			var completedAt, abandonedAt string
-			if err := rows.Scan(&m.id, &m.title, &m.cat, &m.notes, &completedAt, &m.reason, &abandonedAt, &m.dueAt, &updated); err != nil {
+			if err := rows.Scan(&m.id, &m.title, &m.cat, &m.notes, &completedAt, &m.reason, &abandonedAt, &m.dueAt, &updated, &m.location, &m.locationU); err != nil {
 				return nil, err
 			}
 			switch {
@@ -145,6 +158,7 @@ func (s *Store) ExportMarkdown(userID int64, monthStr string) (string, error) {
 		if strings.TrimSpace(t.notes) != "" {
 			fmt.Fprintf(&b, "  > %s\n", strings.TrimSpace(t.notes))
 		}
+		writeMDLocation(&b, t)
 		if len(done) > 0 {
 			b.WriteString("\n")
 		}
@@ -157,6 +171,7 @@ func (s *Store) ExportMarkdown(userID int64, monthStr string) (string, error) {
 		} else if strings.TrimSpace(t.notes) != "" {
 			fmt.Fprintf(&b, "  > %s\n", strings.TrimSpace(t.notes))
 		}
+		writeMDLocation(&b, t)
 		b.WriteString("\n")
 	}
 	b.WriteString("## Skipped occurrences\n\n")
@@ -165,6 +180,7 @@ func (s *Store) ExportMarkdown(userID int64, monthStr string) (string, error) {
 		if strings.TrimSpace(t.notes) != "" {
 			fmt.Fprintf(&b, "  > %s\n", strings.TrimSpace(t.notes))
 		}
+		writeMDLocation(&b, t)
 		b.WriteString("\n")
 	}
 	b.WriteString("## Still open at export\n\n")
@@ -177,6 +193,7 @@ func (s *Store) ExportMarkdown(userID int64, monthStr string) (string, error) {
 		if strings.TrimSpace(t.notes) != "" {
 			fmt.Fprintf(&b, "  > %s\n", strings.TrimSpace(t.notes))
 		}
+		writeMDLocation(&b, t)
 		b.WriteString("\n")
 	}
 	return b.String(), nil

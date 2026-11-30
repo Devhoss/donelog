@@ -105,6 +105,10 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks", a.requireAuth(a.createTask))
 	mux.HandleFunc("GET /api/tasks/{id}", a.requireAuth(a.getTask))
 	mux.HandleFunc("PATCH /api/tasks/{id}", a.requireAuth(a.updateTask))
+	mux.HandleFunc("POST /api/attachments", a.requireAuth(a.uploadAttachment))
+	mux.HandleFunc("GET /api/attachments/{id}/download", a.requireAuth(a.downloadAttachment))
+	mux.HandleFunc("PATCH /api/attachments/{id}", a.requireAuth(a.patchAttachment))
+	mux.HandleFunc("GET /api/tasks/{id}/attachments", a.requireAuth(a.listTaskAttachments))
 	mux.HandleFunc("POST /api/tasks/{id}/complete", a.requireAuth(a.transition("complete")))
 	mux.HandleFunc("POST /api/tasks/{id}/abandon", a.requireAuth(a.transition("abandon")))
 	mux.HandleFunc("POST /api/tasks/{id}/defer", a.requireAuth(a.transition("defer")))
@@ -146,6 +150,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	case errors.Is(err, store.ErrConflict):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	case errors.Is(err, store.ErrTooLarge):
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "file too large"})
 	default:
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 	}
@@ -384,6 +390,8 @@ type createReq struct {
 	RemindAt           *string `json:"remind_at"`
 	ReminderEnabled    *bool   `json:"reminder_enabled"`
 	ReminderOffsetDays *int    `json:"reminder_offset_days"`
+	Location           *string `json:"location"`
+	LocationURL        *string `json:"location_url"`
 }
 
 func (a *API) createTask(w http.ResponseWriter, r *http.Request) {
@@ -402,6 +410,7 @@ func (a *API) createTask(w http.ResponseWriter, r *http.Request) {
 		ClientOpID: body.ClientOpID, Title: body.Title, CategoryID: body.CategoryID, Notes: body.Notes,
 		Priority: body.Priority, DueAt: body.DueAt, DueTime: body.DueTime, Recurrence: body.Recurrence,
 		RemindAt: body.RemindAt, ReminderEnabled: body.ReminderEnabled, ReminderOffsetDays: body.ReminderOffsetDays,
+		Location: body.Location, LocationURL: body.LocationURL,
 	})
 	if err != nil {
 		if deduped && errors.Is(err, store.ErrConflict) {
@@ -473,6 +482,8 @@ type updateReq struct {
 	RemindAt           *string `json:"remind_at"`
 	ReminderEnabled    *bool   `json:"reminder_enabled"`
 	ReminderOffsetDays *int    `json:"reminder_offset_days"`
+	Location           *string `json:"location"`
+	LocationURL        *string `json:"location_url"`
 }
 
 func (a *API) updateTask(w http.ResponseWriter, r *http.Request) {
@@ -497,6 +508,7 @@ func (a *API) updateTask(w http.ResponseWriter, r *http.Request) {
 		DueAt: body.DueAt, DueTime: body.DueTime, Recurrence: body.Recurrence, RecurrenceAnchor: body.RecurrenceAnchor,
 		RecurrenceEndDate: body.RecurrenceEndDate, DeferredUntil: body.DeferredUntil,
 		RemindAt: body.RemindAt, ReminderEnabled: body.ReminderEnabled, ReminderOffsetDays: body.ReminderOffsetDays,
+		Location: body.Location, LocationURL: body.LocationURL,
 	})
 	if err != nil {
 		writeErr(w, err)

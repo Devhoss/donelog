@@ -4,6 +4,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"donelog/internal/api"
@@ -37,7 +38,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer sdb.Close()
-	st := &store.Store{DB: sdb}
+	st := &store.Store{DB: sdb, UploadsDir: filepath.Join(dirOf(path), "uploads")}
 	a, err := api.New(st)
 	if err != nil {
 		log.Fatal(err)

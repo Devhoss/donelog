@@ -4,9 +4,30 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"html"
 	"strings"
 	"time"
 )
+
+func esc(s string) string { return html.EscapeString(s) }
+
+func locationHTML(location, locationURL string) string {
+	if strings.TrimSpace(location) == "" {
+		return ""
+	}
+	if strings.TrimSpace(locationURL) != "" {
+		return "📍 <a href=\"" + esc(locationURL) + "\">" + esc(location) + "</a>"
+	}
+	return "📍 " + esc(location)
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return strings.TrimSpace(s[:i])
+	}
+	return s
+}
 
 var Sleep func(time.Duration) = time.Sleep
 
@@ -82,31 +103,39 @@ func (s *Store) RunDueReminders(sender Sender, now time.Time) (int, error) {
 		}
 	}
 	nowStr := truncateToSecond(now.UTC()).Format(time.RFC3339)
-	rows, err := s.DB.Query(`SELECT id,title,due_at,due_time,remind_at,category_id,user_id FROM tasks WHERE reminder_enabled=1 AND remind_at IS NOT NULL AND remind_at <= ? AND status IN ('open','deferred') ORDER BY remind_at ASC`, nowStr)
+	rows, err := s.DB.Query(`SELECT id,title,due_at,due_time,remind_at,category_id,user_id,notes,priority,location,location_url FROM tasks WHERE reminder_enabled=1 AND remind_at IS NOT NULL AND remind_at <= ? AND status IN ('open','deferred') ORDER BY remind_at ASC`, nowStr)
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
 	var due []struct {
-		id     int64
-		title  string
-		dueAt  sql.NullString
-		dueTm  sql.NullString
-		remind sql.NullString
-		cat    sql.NullInt64
-		owner  int64
+		id          int64
+		title       string
+		dueAt       sql.NullString
+		dueTm       sql.NullString
+		remind      sql.NullString
+		cat         sql.NullInt64
+		owner       int64
+		notes       string
+		priority    string
+		location    sql.NullString
+		locationURL sql.NullString
 	}
 	for rows.Next() {
 		var d struct {
-			id     int64
-			title  string
-			dueAt  sql.NullString
-			dueTm  sql.NullString
-			remind sql.NullString
-			cat    sql.NullInt64
-			owner  int64
+			id          int64
+			title       string
+			dueAt       sql.NullString
+			dueTm       sql.NullString
+			remind      sql.NullString
+			cat         sql.NullInt64
+			owner       int64
+			notes       string
+			priority    string
+			location    sql.NullString
+			locationURL sql.NullString
 		}
-		if err := rows.Scan(&d.id, &d.title, &d.dueAt, &d.dueTm, &d.remind, &d.cat, &d.owner); err != nil {
+		if err := rows.Scan(&d.id, &d.title, &d.dueAt, &d.dueTm, &d.remind, &d.cat, &d.owner, &d.notes, &d.priority, &d.location, &d.locationURL); err != nil {
 			return 0, err
 		}
 		due = append(due, d)
@@ -127,15 +156,24 @@ func (s *Store) RunDueReminders(sender Sender, now time.Time) (int, error) {
 				catName = name
 			}
 		}
-		text := "DoneLog · Reminder\n\n" + d.title
+		text := "DoneLog · Reminder\n\n<b>" + esc(d.title) + "</b>"
+		if d.priority == "flag" {
+			text += " ⚑"
+		}
 		if catName != "" {
-			text += " · " + catName
+			text += "\n" + esc(catName)
 		}
 		if d.dueAt.Valid && d.dueAt.String != "" {
-			text += "\nDue: " + d.dueAt.String
+			text += "\nDue: " + esc(d.dueAt.String)
 			if d.dueTm.Valid && d.dueTm.String != "" {
-				text += " " + d.dueTm.String
+				text += " " + esc(d.dueTm.String)
 			}
+		}
+		if locHTML := locationHTML(d.location.String, d.locationURL.String); locHTML != "" {
+			text += "\n" + locHTML
+		}
+		if noteLine := firstLine(d.notes); noteLine != "" {
+			text += "\n" + esc(noteLine)
 		}
 		key := fmt.Sprintf("task:%d:%s:user:%d", d.id, remindStr, d.owner)
 		if s.isSent(key) {
@@ -200,20 +238,21 @@ func (s *Store) RunDigest(sender Sender, now time.Time) (bool, error) {
 			return sentAny, err
 		}
 		var b strings.Builder
-		b.WriteString("DoneLog · " + nowLocal.Format("Mon 2 Jan") + "\n")
-		b.WriteString("\nDUE TODAY (" + fmt.Sprint(len(dueToday)) + ")\n")
+		b.WriteString("<b>DoneLog · " + esc(nowLocal.Format("Monday, 2 Jan 2006")) + "</b>\n\n")
+		b.WriteString("Due today (" + fmt.Sprint(len(dueToday)) + ")\n")
 		for _, t := range dueToday {
 			b.WriteString(t + "\n")
 		}
-		b.WriteString("\nOVERDUE (" + fmt.Sprint(len(overdue)) + ")\n")
+		b.WriteString("\nOverdue (" + fmt.Sprint(len(overdue)) + ")\n")
 		for _, t := range overdue {
 			b.WriteString(t + "\n")
 		}
-		b.WriteString("\nFLAGGED (" + fmt.Sprint(len(flagged)) + ")\n")
+		b.WriteString("\nFlagged (" + fmt.Sprint(len(flagged)) + ")\n")
 		for _, t := range flagged {
 			b.WriteString(t + "\n")
 		}
-		text := strings.TrimRight(b.String(), "\n")
+		b.WriteString("\n→ donelog.home.lab")
+		text := b.String()
 		if err := sendWithRetry(sender, *st.TgToken, st.TgChat, text); err != nil {
 			if Is4xx(err) {
 				_ = s.recordSent(key, now)
@@ -229,7 +268,7 @@ func (s *Store) RunDigest(sender Sender, now time.Time) (bool, error) {
 }
 
 func (s *Store) digestList(userID int64, where string, arg any) ([]string, error) {
-	rows, err := s.DB.Query(`SELECT title,category_id,due_time FROM tasks WHERE user_id=? AND `+where, append([]any{userID}, arg)...)
+	rows, err := s.DB.Query(`SELECT title,category_id,due_time,location,location_url FROM tasks WHERE user_id=? AND `+where, append([]any{userID}, arg)...)
 	if err != nil {
 		return nil, err
 	}
@@ -239,17 +278,22 @@ func (s *Store) digestList(userID int64, where string, arg any) ([]string, error
 		var title string
 		var catID sql.NullInt64
 		var tm sql.NullString
-		if err := rows.Scan(&title, &catID, &tm); err != nil {
+		var location sql.NullString
+		var locationURL sql.NullString
+		if err := rows.Scan(&title, &catID, &tm, &location, &locationURL); err != nil {
 			return nil, err
 		}
-		line := "• " + title
+		line := "• <b>" + esc(title) + "</b>"
 		if catID.Valid {
 			if name, _, err := s.CategoryNameColor(userID, &catID.Int64); err == nil && name != "" {
-				line += " · " + name
+				line += " · " + esc(name)
 			}
 		}
 		if tm.Valid && tm.String != "" {
-			line += " · " + tm.String
+			line += " · " + esc(tm.String)
+		}
+		if locHTML := locationHTML(location.String, locationURL.String); locHTML != "" {
+			line += " · " + locHTML
 		}
 		out = append(out, line)
 	}

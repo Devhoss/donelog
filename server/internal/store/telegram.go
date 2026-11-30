@@ -151,7 +151,7 @@ func (c *TelegramClient) DetectChatID(token string) (string, error) {
 
 func (c *TelegramClient) SendMessage(token, chatID, text string) error {
 	url := c.BaseURL + "/bot" + token + "/sendMessage"
-	payload, _ := json.Marshal(map[string]string{"chat_id": chatID, "text": text, "disable_web_page_preview": "true"})
+	payload, _ := json.Marshal(map[string]string{"chat_id": chatID, "text": text, "parse_mode": "HTML", "disable_web_page_preview": "true"})
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return err

@@ -13,6 +13,7 @@ export interface Task {
   category_id?: number;
   status: TaskStatus;
   notes: string;
+  location?: string;
   priority: Priority;
   due_at?: string;
   due_time?: string;
@@ -79,6 +80,7 @@ export interface CreateTaskInput {
   title: string;
   category_id?: number;
   notes?: string;
+  location?: string;
   priority?: Priority;
   due_at?: string;
   due_time?: string;
@@ -91,6 +93,7 @@ export interface UpdateTaskInput {
   title?: string;
   category_id?: number;
   notes?: string;
+  location?: string;
   priority?: Priority;
   due_at?: string;
   due_time?: string;

@@ -75,7 +75,9 @@ first signup is seeded fresh.
   "recurrence_anchor": null, "recurrence_end_date": null,
   "series_stopped_at": null, "instance_of_id": null,
   "instance_date": "2026-11-07", "remind_at": null,
-  "reminder_enabled": false, "seq": 3,
+  "reminder_enabled": false, "reminder_offset_days": 0,
+  "location": "Cairo Tower", "location_url": "https://www.google.com/maps/search/?api=1&query=Cairo+Tower",
+  "seq": 3,
   "created_at": "2026-11-07T10:00:00Z", "updated_at": "2026-11-07T10:00:00Z"
 }
 ```
@@ -101,7 +103,8 @@ Body (all optional except `title`):
 ```json
 { "client_op_id": "uuid", "title": "Pay rent", "category_id": 2,
   "notes": "", "priority": "none|flag", "due_at": "2026-11-07",
-  "due_time": "15:00", "recurrence": "monthly" }
+  "due_time": "15:00", "recurrence": "monthly", "location": "Cairo Tower",
+  "location_url": "optional custom URL" }
 ```
 
 Empty title / bad priority / bad recurrence / bad `due_time` / unknown
@@ -114,9 +117,18 @@ no due date); the created row is the series root (`instance_of_id` NULL).
 
 ### `PATCH /api/tasks/{id}` → `200 {"task":<task>}`
 Body: any subset of `title, category_id, notes, priority, due_at, due_time,
-recurrence, deferred_until, remind_at, reminder_enabled`. Empty string for a
+recurrence, deferred_until, remind_at, reminder_enabled, reminder_offset_days,
+location, location_url`. Empty string for a
 nullable date/time field clears it. Stamps a new `seq`. Missing → `404`,
 invalid values → `400`.
+
+`location` is free text (address/place name). `location_url` is client-settable;
+when empty/unset and `location` is set, the server computes
+`https://www.google.com/maps/search/?api=1&query=<url-escaped location>`.
+Patching `location` alone regenerates `location_url` from the new location;
+supply both to keep a custom URL. Clearing `location` (`""`) clears
+`location_url` unless a custom `location_url` is supplied in the same patch.
+Recurrence-spawned instances inherit `location`/`location_url`.
 
 ### Lifecycle transitions — all `POST`, all accept optional `client_op_id`
 (replay of a seen `client_op_id` is a no-op returning the current task),
@@ -145,6 +157,38 @@ the target state is also a no-op (no extra activity row).
   and, for recurring tasks, spawns the next instance exactly like complete
   (series continues; distinct from stop-series, which is Phase 2).
 - Invalid source state → `409`. Missing task → `404`.
+
+### Attachments (disk-backed, per-user)
+
+Files live on disk under `<data_dir>/uploads/<task_id>/<attachment_id>-<sanitized filename>`
+(`unattached` bucket when no task is linked); `<data_dir>` is the directory of
+`DONELOG_DB` (default `./data`). Metadata lives in the `attachments` table
+(migration `008_location_attachments.sql`): `id, user_id, task_id NULLABLE,
+filename, content_type, size_bytes, storage_path, sha256, seq, created_at`.
+All endpoints require the session cookie and are scoped to the session user —
+another user's attachment/task behaves as missing → `404`. Filenames are
+sanitized and files are stored under server-generated names, so client
+filenames can never traverse the filesystem. Attachments bump the global `seq`
+on create/attach.
+
+Attachment shape:
+`{"id","user_id","task_id","filename","content_type","size","size_bytes","sha256","seq","created_at","download_url"}`.
+`storage_path` is never exposed.
+
+- `POST /api/attachments` — `multipart/form-data` with field `file` (required)
+  and optional field `task_id`. Max 10 MB → `413`. Content-type whitelist
+  (`image/png, image/jpeg, image/webp, image/gif, application/pdf,
+  text/plain, text/markdown`; declared type, sniffed type, then extension) —
+  other types → `400`. `task_id` of another user → `404`. → `201 {"attachment":<attachment>}`
+  with `download_url: /api/attachments/<id>/download`.
+- `GET /api/attachments/{id}/download` — auth required, owner only (`404`
+  otherwise). Streams the file with `Content-Type` from the stored type and
+  `Content-Disposition: inline` for images/PDF, `attachment` otherwise.
+- `GET /api/tasks/{id}/attachments` → `200 {"attachments":[...]}` for the
+  session user's own task; missing/other user's task → `404`.
+- `PATCH /api/attachments/{id}` — `{"task_id": <id|null>}` attaches an
+  existing upload to a task (or detaches with `null`); the file is moved to
+  the new task bucket. → `200 {"attachment":<attachment>}`.
 
 ### `GET /api/categories` → `200 {"categories":[...]}`.
 
@@ -297,7 +341,11 @@ never touch another user's row.
 
 ### Scheduler / reminders (in-process)
 
-- `main` runs a 30s ticker goroutine. Each tick: (a) sends due per-task reminders (`reminder_enabled && remind_at <= now && status in (open,deferred)`, not already recorded) to the task's **owner only** — the reminder goes to the owner's own paired chat, using the owner's settings; a task never notifies another account; (b) for **each user**, at or after their `digest_time` in **their own timezone** on the current day, if their `digest_on` is set and they are paired, sends the daily digest `DoneLog · <date>` with `DUE TODAY (n)`, `OVERDUE (n)`, `FLAGGED (n)` sections (content is that user's own ledger only). Both go through the Telegram transport interface (real HTTP POST in production, fake in tests).
+- `main` runs a 30s ticker goroutine. Each tick: (a) sends due per-task reminders (`reminder_enabled && remind_at <= now && status in (open,deferred)`, not already recorded) to the task's **owner only** — the reminder goes to the owner's own paired chat, using the owner's settings; a task never notifies another account; (b) for **each user**, at or after their `digest_time` in **their own timezone** on the current day, if their `digest_on` is set and they are paired, sends the daily digest with `Due today (n)`, `Overdue (n)`, `Flagged (n)` sections (content is that user's own ledger only). Both go through the Telegram transport interface (real HTTP POST in production, fake in tests).
+- Both messages are sent with `parse_mode=HTML`; all user text (title, category, notes, location) is escaped with `html.EscapeString`.
+  - Reminder: `DoneLog · Reminder`, blank line, `<b>title</b>` (+ `⚑` when flagged), category line, `Due: <date> <time>`, `📍 <a href="location_url">location</a>` (plain `📍 location` when no URL), then the first line of notes.
+  - Digest: header `<b>DoneLog · <Weekday, D Mon YYYY></b>`, sections `Due today (n)` / `Overdue (n)` / `Flagged (n)` separated by a blank line, each item `• <b>title</b> · category · <due_time> · 📍 <a href="location_url">location</a>` (location linked when set), footer `→ donelog.home.lab`.
+- Markdown export includes each task's location as a `📍` line under its notes (`📍 [location](location_url)` when a URL is set).
 - Dedupe table `sent_reminders(dedupe_key PK, sent_at)`: per-task keys `task:<id>:<remind_at>:user:<user_id>`, digest keys `digest:YYYY-MM-DD:user:<user_id>`. Survives restarts, so each reminder/digest sends exactly once per user.
 - Retry with backoff (100ms/200ms/400ms) on Telegram 5xx / network errors; on 4xx the send is recorded and skipped (no retry). A message that fails with 5xx after retries is **not** recorded and is retried on the next tick.
 - Telegram base URL: env `DONELOG_TELEGRAM_API_BASE` (default `https://api.telegram.org`).

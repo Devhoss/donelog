@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
+import { ATTACHMENT_ACCEPT, attachmentsApi, attachmentDownloadUrl, buildMapsUrl, formatBytes, validateAttachmentFile } from '../lib/attachments';
 import type { Activity, Category, Task } from '../lib/types';
 import { useUser } from '../lib/user';
 
@@ -84,6 +85,9 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
   const [remindAt, setRemindAt] = useState(toLocalInput(task.remind_at));
   const [remindOffset, setRemindOffset] = useState(task.reminder_offset_days ?? 0);
   const [notes, setNotes] = useState(task.notes ?? '');
+  const [location, setLocation] = useState(task.location ?? '');
+  const [attMsg, setAttMsg] = useState('');
+  const [attBusy, setAttBusy] = useState(false);
   const [showDefer, setShowDefer] = useState(false);
   const [customDefer, setCustomDefer] = useState('');
   const [showAbandon, setShowAbandon] = useState(false);
@@ -104,6 +108,7 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
     setRemindAt(toLocalInput(task.remind_at));
     setRemindOffset(task.reminder_offset_days ?? 0);
     setNotes(task.notes ?? '');
+    setLocation(task.location ?? '');
   }, [task.id, task.updated_at]);
 
   const activity = useQuery<Activity[]>({
@@ -114,6 +119,42 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
     },
   });
   const mine = (activity.data ?? []).filter((a) => a.task_id === task.id);
+
+  const attachments = useQuery({
+    queryKey: ['attachments', task.id],
+    queryFn: () => attachmentsApi.list(task.id),
+  });
+
+  const uploadAttachment = async (file: File) => {
+    setAttMsg('');
+    const err = validateAttachmentFile(file);
+    if (err) {
+      setAttMsg(err);
+      return;
+    }
+    setAttBusy(true);
+    try {
+      await attachmentsApi.upload(file, task.id);
+      void qc.invalidateQueries({ queryKey: ['attachments', task.id] });
+    } catch (e: any) {
+      setAttMsg(e?.status === 404 ? 'Attachments not available on this server yet.' : e?.status === 400 ? (e.body || 'Invalid file.') : 'Upload failed.');
+    } finally {
+      setAttBusy(false);
+    }
+  };
+
+  const removeAttachment = async (id: number) => {
+    setAttMsg('');
+    setAttBusy(true);
+    try {
+      await attachmentsApi.remove(id);
+      void qc.invalidateQueries({ queryKey: ['attachments', task.id] });
+    } catch (e: any) {
+      setAttMsg(e?.status === 404 ? 'Attachments not available on this server yet.' : 'Could not remove attachment.');
+    } finally {
+      setAttBusy(false);
+    }
+  };
 
   const save = async (patch: Record<string, unknown>) => {
     setBusy(true);
@@ -255,8 +296,72 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
         </div>
       )}
       <div className="field" style={{ marginTop: 12 }}>
+        <label htmlFor="f-location">Location</label>
+        <input
+          id="f-location"
+          value={location}
+          onChange={(e) => setLocation(e.target.value)}
+          onBlur={() => { const v = location.trim(); if (v !== (task.location ?? '')) void save({ location: v }); }}
+          placeholder="Location (address or place name)"
+        />
+        {buildMapsUrl(location) && (
+          <div style={{ marginTop: 8 }}>
+            <a
+              href={buildMapsUrl(location) ?? undefined}
+              target="_blank"
+              rel="noreferrer"
+              className="pill"
+              style={{ color: 'var(--info)', borderColor: 'var(--info)', textDecoration: 'none' }}
+            >
+              Open in maps
+            </a>
+          </div>
+        )}
+      </div>
+      <div className="field" style={{ marginTop: 12 }}>
         <label htmlFor="f-notes">NOTES · DETAILS THAT WOULD OTHERWISE LIVE IN MEMOS</label>
         <textarea id="f-notes" value={notes} onChange={(e) => setNotes(e.target.value)} onBlur={() => { if (notes !== task.notes) void save({ notes }); }} placeholder="Address, client, amount, reference…" />
+      </div>
+      <div className="field" style={{ marginTop: 12 }}>
+        <label htmlFor="f-attachment">Attachments</label>
+        {(attachments.data ?? []).length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
+            {(attachments.data ?? []).map((a) => (
+              <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', border: '1px solid var(--line-soft)', borderRadius: 9, background: 'var(--ink-1)', padding: '7px 10px' }}>
+                <span style={{ fontSize: 13, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '52%' }}>{a.name}</span>
+                <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>{formatBytes(a.size)}</span>
+                <span style={{ flex: 1 }} />
+                <a href={attachmentDownloadUrl(a)} className="pill mono" style={{ color: 'var(--dim)', textDecoration: 'none', fontSize: 11 }}>Download</a>
+                <button
+                  className="btn sm ghost"
+                  disabled={attBusy}
+                  onClick={() => void removeAttachment(a.id)}
+                  aria-label={`Remove ${a.name}`}
+                >
+                  Remove
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        {attachments.isLoading && <p style={{ margin: '0 0 8px', fontSize: 12, color: 'var(--faint)' }}>Loading attachments…</p>}
+        {attachments.isError && !(attachments.error as any)?.status && <p style={{ margin: '0 0 8px', fontSize: 12, color: 'var(--faint)' }}>Could not load attachments.</p>}
+        {attachments.isError && (attachments.error as any)?.status === 404 && <p style={{ margin: '0 0 8px', fontSize: 12, color: 'var(--faint)' }}>Attachments not available on this server yet.</p>}
+        {!attachments.isLoading && !attachments.isError && (attachments.data ?? []).length === 0 && (
+          <p style={{ margin: '0 0 8px', fontSize: 12, color: 'var(--faint)' }}>No attachments yet.</p>
+        )}
+        <input
+          id="f-attachment"
+          type="file"
+          accept={ATTACHMENT_ACCEPT}
+          disabled={attBusy}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) void uploadAttachment(file);
+          }}
+        />
+        {attMsg && <p style={{ color: 'var(--danger)', fontSize: 12, margin: '8px 0 0' }}>{attMsg}</p>}
       </div>
       {msg && <p style={{ color: 'var(--danger)', fontSize: 13 }}>{msg}</p>}
       {task.abandoned_reason && (
