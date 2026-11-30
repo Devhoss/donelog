@@ -432,8 +432,11 @@ function TelegramPairing({ push }: { push: (tone: 'ok' | 'warn' | 'danger' | 'in
     <div style={{ display: 'grid', gap: 8 }}>
       <input
         type="password"
+        name="donelog-tg-token"
         placeholder="Bot token · 123456:ABC-DEF…"
         autoComplete="off"
+        data-lpignore="true"
+        data-1p-ignore="true"
         aria-label="Telegram bot token"
         value={token}
         onChange={(e) => setToken(e.target.value)}
@@ -443,6 +446,10 @@ function TelegramPairing({ push }: { push: (tone: 'ok' | 'warn' | 'danger' | 'in
         type="text"
         inputMode="numeric"
         placeholder="Chat ID · e.g. 88421207 (auto-detected after /start)"
+        name="donelog-tg-chat"
+        autoComplete="off"
+        data-lpignore="true"
+        data-1p-ignore="true"
         aria-label="Telegram chat ID"
         value={chatId}
         onChange={(e) => setChatId(e.target.value)}

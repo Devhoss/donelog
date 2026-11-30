@@ -308,23 +308,7 @@ export function App() {
             <h2>{title} <i>{subtitle}</i></h2>
             <div className="sub">{dateLine}</div>
           </div>
-          <div className="search">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg>
-            <input
-              id="topbar-search"
-              type="text"
-              role="searchbox"
-              name="donelog-ledger-search"
-              placeholder="Search the whole ledger…"
-              aria-label="Search the whole ledger"
-              value={searchText}
-              onChange={(e) => setSearchText(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Escape') { setSearchOpen(false); (e.target as HTMLInputElement).blur(); } if (e.key === 'Enter') setSearchOpen(true); }}
-              autoComplete="off"
-            />
-            <span className="kbd">/</span>
-          </div>
-          <button className="search-icon-only" onClick={focusSearch} aria-label="Search the whole ledger">
+          <button className="search-icon-only" onClick={focusSearch} aria-label="Search the whole ledger" title="Search the whole ledger ( / )">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg>
           </button>
           <span className={`sync ${queued ? 'off' : ''}`} title="Sync status">
@@ -332,7 +316,6 @@ export function App() {
             <span className="sync-word">{queued ? `queued ${queued}` : 'synced'}</span>{syncedAt ? ` ${fmtUserTime(new Date(syncedAt), timezone)}` : ''}
           </span>
           <button className="btn ghost shortcuts-btn" onClick={() => setShortcutsOpen(true)}>Shortcuts</button>
-          <button className="btn primary new-item" onClick={focusCapture}>New item <span className="kbd">N</span></button>
         </header>
 
         <div className="scroller">

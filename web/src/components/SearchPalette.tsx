@@ -83,6 +83,9 @@ export function SearchPalette({
             type="text"
             role="searchbox"
             name="donelog-ledger-search"
+            autoComplete="off"
+            data-lpignore="true"
+            data-1p-ignore="true"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -90,7 +93,6 @@ export function SearchPalette({
             }}
             placeholder="Search the whole ledger…"
             aria-label="Search the whole ledger"
-            autoComplete="off"
           />
           <button className="btn ghost sm" onClick={onClose}>Esc</button>
         </div>

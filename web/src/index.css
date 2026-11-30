@@ -93,7 +93,7 @@ button{cursor:pointer;background:none;border:0;color:inherit}
   background:var(--ink-1);transition:.18s;font-size:13.5px;color:var(--text)}
 .search input:focus{width:300px;border-color:#3A4453;background:var(--ink-2);outline:none}
 .search .kbd{position:absolute;right:8px}
-.search-icon-only{display:none;width:38px;height:38px;border-radius:12px;border:1px solid var(--line);background:var(--ink-1);color:var(--dim);place-items:center;flex:none}
+.search-icon-only{display:grid;width:38px;height:38px;border-radius:12px;border:1px solid var(--line);background:var(--ink-1);color:var(--dim);place-items:center;flex:none}
 .search-icon-only svg{width:17px;height:17px}
 .scroller{overflow-y:auto;flex:1;min-height:0;padding:22px 26px 90px;scroll-behavior:smooth}
 
@@ -394,8 +394,6 @@ select.sel{padding:6px 10px;border-radius:var(--r-s);border:1px solid var(--line
   .app{grid-template-columns:1fr}
   .rail{display:none}
   .tabbar{display:block}
-  .search{display:none}
-  .search-icon-only{display:grid}
   .topbar{flex-wrap:nowrap;padding:10px 14px;gap:8px}
   .topbar .title{flex:1;min-width:0}
   .topbar .sub{max-width:none}
