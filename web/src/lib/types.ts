@@ -81,6 +81,8 @@ export interface CreateTaskInput {
   due_at?: string;
   due_time?: string;
   recurrence?: Recurrence;
+  remind_at?: string;
+  reminder_enabled?: boolean;
 }
 
 export interface UpdateTaskInput {
