@@ -395,9 +395,12 @@ select.sel{padding:6px 10px;border-radius:var(--r-s);border:1px solid var(--line
   .tabbar{display:block}
   .search{display:none}
   .search-icon-only{display:grid}
+  .topbar{flex-wrap:nowrap;padding:10px 14px;gap:8px}
+  .topbar .title{flex:1;min-width:0}
+  .topbar .sub{max-width:none}
+  .sync{padding:4px 7px;font-size:10px;white-space:nowrap}
+  .sync .sync-word{display:none}
   .scroller{padding:16px 14px 130px}
-  .topbar{padding:12px 14px;gap:10px;flex-wrap:wrap}
-  .search{margin-left:0;order:5;flex-basis:100%}
   .search input{width:100%}
   .search input:focus{width:100%}
   .topbar h2{font-size:19px}

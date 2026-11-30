@@ -323,7 +323,7 @@ export function App() {
           </button>
           <span className={`sync ${queued ? 'off' : ''}`} title="Sync status">
             <span className="led" />
-            {queued ? `queued ${queued}` : 'synced'}{syncedAt ? ` ${fmtUserTime(new Date(syncedAt), timezone)}` : ''}
+            <span className="sync-word">{queued ? `queued ${queued}` : 'synced'}</span>{syncedAt ? ` ${fmtUserTime(new Date(syncedAt), timezone)}` : ''}
           </span>
           <button className="btn ghost shortcuts-btn" onClick={() => setShortcutsOpen(true)}>Shortcuts</button>
           <button className="btn primary new-item" onClick={focusCapture}>New item <span className="kbd">N</span></button>
