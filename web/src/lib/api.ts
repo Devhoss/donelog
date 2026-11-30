@@ -33,7 +33,12 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  login: (password: string) => req<{ ok: boolean }>('api/login', { method: 'POST', body: JSON.stringify({ password }) }),
+  login: (identifier: string, password: string) =>
+    req<{ user?: Record<string, unknown> }>('api/login', { method: 'POST', body: JSON.stringify({ identifier, password }) }),
+  signup: (email: string, username: string, password: string) =>
+    req<{ user?: Record<string, unknown> }>('api/signup', { method: 'POST', body: JSON.stringify({ email, username, password }) }),
+  getMe: () => req<{ user?: Record<string, unknown> } & Record<string, unknown>>('api/me'),
+  putTimezone: (timezone: string) => req<{ user?: Record<string, unknown> }>('api/me/timezone', { method: 'PUT', body: JSON.stringify({ timezone }) }),
   logout: () => req<{ ok: boolean }>('api/logout', { method: 'POST' }),
   healthz: () => req<{ ok: boolean }>('api/healthz'),
   listTasks: (view: TaskView) => req<{ tasks: Task[] }>(`api/tasks?view=${view}`),

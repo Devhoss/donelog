@@ -6,6 +6,9 @@ import { api } from '../lib/api';
 import type { ThemeName } from '../lib/types';
 import { ExportModal, Toasts, useToasts } from '../components/ExportModal';
 import { SettingsApiError, WEEK_START_OPTIONS, settingsApi, validateTelegram, type LiveSettings } from '../lib/settings-api';
+import { clearUserCache } from '../lib/query';
+import { useUser } from '../lib/user';
+import { COMMON_TIMEZONES, isValidTimezone, resolveTimezone, todayInZone } from '../lib/timezone';
 
 const THEME_CARDS: [ThemeName, string, string][] = [
   ['near-black', 'Near-black', 'black base · charcoal cards'],
@@ -48,6 +51,7 @@ function Switch({ on, label, onChange }: { on: boolean; label: string; onChange:
 
 export function Settings({ onLogout }: { onLogout: () => void }) {
   const { state: themeState, setTheme, setAccent } = useTheme();
+  const { timezone, setTimezone } = useUser();
   const qc = useQueryClient();
   const { toasts, push } = useToasts();
 
@@ -103,10 +107,24 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
     }
   };
 
+  const saveTimezone = async (tz: string) => {
+    const next = resolveTimezone(tz);
+    setTimezone(next);
+    try {
+      await api.putTimezone(next);
+      qc.setQueryData(['settings'], (old: LiveSettings | undefined) => old ? { ...old, timezone: next } : old);
+      push('ok', 'Timezone saved', next);
+    } catch {
+      push('danger', 'Save failed', 'Could not persist timezone.');
+      void settings.refetch();
+    }
+  };
+
   const logout = async () => {
     try {
       await api.logout();
     } catch {}
+    await clearUserCache(qc);
     onLogout();
   };
 
@@ -239,7 +257,7 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
             <TelegramPairing push={push} />
             <Sect>Digest preview · what the scheduler sends</Sect>
             <div className="mono" style={{ border: '1px solid var(--line)', borderRadius: 12, background: 'var(--bg)', padding: 12, fontSize: 11.5, lineHeight: 1.7, color: 'var(--dim)', whiteSpace: 'pre-wrap', maxHeight: 190, overflow: 'auto' }}>
-              {digestOn ? buildDigestPreview(tasksQ.data ?? []) : 'Daily digest is off.\nPer-task reminders still fire at remind_at.'}
+              {digestOn ? buildDigestPreview(tasksQ.data ?? [], timezone) : 'Daily digest is off.\nPer-task reminders still fire at remind_at.'}
             </div>
             <button className="btn" style={{ marginTop: 10 }} onClick={() => push('ok', 'Test digest sent', server.tg_connected ? `${server.tg_bot} · chat ${server.tg_chat}` : 'Not connected — sent as a preview instead.')}>
               Send a test digest now
@@ -250,7 +268,7 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
             <CategoryEditor push={push} />
           </Card>
 
-          <Card title="Locale & defaults" hint="Africa/Cairo · server-authoritative timestamps">
+          <Card title="Locale & defaults" hint={`${timezone} · server-authoritative timestamps`}>
             <div className="settings-row">
               <div style={{ flex: 1, minWidth: 0 }}>
                 <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Week starts on</b>
@@ -268,6 +286,36 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
               >
                 {WEEK_START_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
               </select>
+            </div>
+            <div className="settings-row">
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Timezone</b>
+                <span style={{ display: 'block', fontSize: 12, color: 'var(--faint)', marginTop: 2 }}>Used for all displayed times.</span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <select
+                  aria-label="Timezone"
+                  value={timezone}
+                  onChange={(e) => void saveTimezone(e.target.value)}
+                  style={{ background: 'var(--bg)', border: '1px solid var(--line)', borderRadius: 8, padding: '6px 8px', color: 'var(--text)' }}
+                >
+                  {COMMON_TIMEZONES.map((z) => <option key={z} value={z}>{z}</option>)}
+                </select>
+                <input
+                  aria-label="Custom IANA timezone"
+                  placeholder="e.g. Europe/Paris"
+                  defaultValue={timezone}
+                  key={timezone}
+                  onBlur={(e) => {
+                    const v = e.target.value.trim();
+                    if (v && v !== timezone) {
+                      if (!isValidTimezone(v)) { push('danger', 'Invalid timezone', 'Use an IANA name like Europe/Paris.'); e.target.value = timezone; return; }
+                      void saveTimezone(v);
+                    }
+                  }}
+                  style={{ padding: '6px 9px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-2)', color: 'var(--text)', fontSize: 12, width: 150 }}
+                />
+              </div>
             </div>
             <div className="settings-row">
               <div style={{ flex: 1, minWidth: 0 }}>
@@ -320,17 +368,18 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
   );
 }
 
-function buildDigestPreview(tasks: { title: string; status: string; due_at?: string; due_time?: string; priority: string; category_id?: number }[]): string {
+function buildDigestPreview(tasks: { title: string; status: string; due_at?: string; due_time?: string; priority: string; category_id?: number }[], timezone: string): string {
   const now = new Date();
   const p = (n: number) => String(n).padStart(2, '0');
-  const isoDay = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+  const isoDay = todayInZone(now, timezone);
   const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const tzDate = todayInZone(now, timezone);
   const open = tasks.filter((t) => t.status === 'open' || t.status === 'deferred');
   const today = open.filter((t) => t.due_at === isoDay);
   const over = open.filter((t) => !!t.due_at && t.due_at < isoDay);
   const flagged = open.filter((t) => t.priority === 'flag');
-  let s = `DoneLog · ${days[now.getDay()]} ${now.getDate()} ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][now.getMonth()]}\n`;
-  s += `sent 08:30 Africa/Cairo → Telegram\n\n`;
+  let s = `DoneLog · ${tzDate}\n`;
+  s += `sent 08:30 ${timezone} → Telegram\n\n`;
   s += `DUE TODAY (${today.length})\n`;
   s += today.length ? today.map((t) => `• ${t.priority === 'flag' ? '⚑ ' : ''}${t.title}${t.due_time ? ` · ${t.due_time}` : ''}`).join('\n') : '— nothing —';
   s += `\n\nOVERDUE (${over.length})\n`;

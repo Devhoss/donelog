@@ -4,6 +4,9 @@ import { api } from './lib/api';
 import { db, outboxCount } from './lib/db';
 import { lastSynced, startSync } from './lib/sync';
 import { Login } from './components/Login';
+import { normalizeMe } from './lib/auth';
+import { fmtUserDate, fmtUserTime, todayInZone } from './lib/timezone';
+import { useUser } from './lib/user';
 import { Mark, Wordmark } from './components/Brand';
 import { Capture } from './components/Capture';
 import { SearchPalette } from './components/SearchPalette';
@@ -24,34 +27,9 @@ const TITLES: Record<View, [string, string]> = {
   settings: ['Settings', 'make it yours'],
 };
 
-function cairoToday(): string {
-  try {
-    return new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Africa/Cairo',
-      weekday: 'long',
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric',
-    }).format(new Date());
-  } catch {
-    return new Date().toISOString().slice(0, 10);
-  }
-}
-
-function todayCairoStr(): string {
-  const p = (n: number) => String(n).padStart(2, '0');
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Africa/Cairo',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date());
-  const get = (t: string) => parts.find((x) => x.type === t)?.value ?? '';
-  return `${get('year')}-${p(Number(get('month')))}-${p(Number(get('day')))}`;
-}
-
 export function App() {
   const qc = useQueryClient();
+  const { user, timezone, setUser } = useUser();
   const [authed, setAuthed] = useState<boolean | null>(null);
   const shareParams = useMemo(() => {
     try {
@@ -81,8 +59,15 @@ export function App() {
   const { toasts, push } = useToasts();
 
   useEffect(() => {
-    api.listCategories().then(() => setAuthed(true)).catch((e: any) => setAuthed(e?.status === 401 ? false : true));
-  }, []);
+    api.getMe().then((me) => {
+      const u = normalizeMe(me);
+      if (u) setUser(u);
+      setAuthed(true);
+    }).catch((e: any) => {
+      if (e?.status === 401) setAuthed(false);
+      else api.listCategories().then(() => setAuthed(true)).catch((e2: any) => setAuthed(e2?.status === 401 ? false : true));
+    });
+  }, [setUser]);
 
   useEffect(() => {
     if (!authed) return;
@@ -130,7 +115,7 @@ export function App() {
   const review = useQuery({ queryKey: ['review', 'month'], queryFn: () => api.getReview('month'), enabled: authed === true });
 
   const counts = useMemo(() => {
-    const today = todayCairoStr();
+    const today = todayInZone(new Date(), timezone);
     const list = tasks.data ?? [];
     const open = list.filter((t) => t.status === 'open' || t.status === 'deferred');
     const todayCount = open.filter((t) => !!t.due_at && t.due_at <= today).length;
@@ -141,7 +126,7 @@ export function App() {
     }
     const rate = review.data?.completion_rate;
     return { open: open.length, today: todayCount, done: doneCount, catCounts, rate };
-  }, [tasks.data, review.data]);
+  }, [tasks.data, review.data, timezone]);
 
   const focusCapture = useCallback(() => {
     if (view !== 'today') setView('today');
@@ -231,7 +216,7 @@ export function App() {
   if (!authed) return <Login onDone={() => setAuthed(true)} />;
 
   const [title, subtitle] = TITLES[view];
-  const dateLine = `${cairoToday()} · Africa/Cairo · server-authoritative`;
+  const dateLine = `${fmtUserDate(new Date(), timezone)} · ${timezone} · server-authoritative`;
 
   return (
     <div className="app">
@@ -302,8 +287,8 @@ export function App() {
             Export &amp; backup <span className="kbd">E</span>
           </button>
           <div className="who">
-            <div className="av" aria-hidden="true">H</div>
-            <div><span>hoss</span><em>donelog.home.lab</em></div>
+            <div className="av" aria-hidden="true">{(user?.username ?? '?').slice(0, 1).toUpperCase()}</div>
+            <div><span>{user?.username ?? 'user'}</span>{user?.email ? <em>{user.email}</em> : null}</div>
             <button className="btn ghost sm" onClick={() => void doReset()} title="Clear local cache and reload" style={{ marginLeft: 'auto' }}>Reset</button>
           </div>
         </div>
@@ -335,7 +320,7 @@ export function App() {
           </button>
           <span className={`sync ${queued ? 'off' : ''}`} title="Sync status">
             <span className="led" />
-            {queued ? `queued ${queued}` : 'synced'}{syncedAt ? ` ${new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(syncedAt))}` : ''}
+            {queued ? `queued ${queued}` : 'synced'}{syncedAt ? ` ${fmtUserTime(new Date(syncedAt), timezone)}` : ''}
           </span>
           <button className="btn ghost shortcuts-btn" onClick={() => setShortcutsOpen(true)}>Shortcuts</button>
           <button className="btn primary new-item" onClick={focusCapture}>New item <span className="kbd">N</span></button>

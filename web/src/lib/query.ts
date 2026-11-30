@@ -60,3 +60,15 @@ export async function restoreCache(client: QueryClient): Promise<number> {
     }
   }
 }
+
+
+export async function clearUserCache(client: QueryClient): Promise<void> {
+  try {
+    client.clear();
+  } catch {
+  }
+  try {
+    await db.queryCache.delete(CACHE_KEY);
+  } catch {
+  }
+}

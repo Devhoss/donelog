@@ -60,6 +60,7 @@ export interface ChangesResult {
 }
 
 export interface Settings {
+  timezone?: string;
   theme: ThemeName;
   accent: AccentName;
   digest_on: boolean;

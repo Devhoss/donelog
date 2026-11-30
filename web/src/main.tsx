@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { App } from './App';
 import { ThemeProvider } from './lib/settings';
+import { UserProvider } from './lib/user';
 import { createQueryClient, restoreCache } from './lib/query';
 import '@fontsource/instrument-serif/400.css';
 import '@fontsource/instrument-serif/400-italic.css';
@@ -27,7 +28,9 @@ function render() {
     <StrictMode>
       <QueryClientProvider client={qc}>
         <ThemeProvider>
-          <App />
+          <UserProvider>
+            <App />
+          </UserProvider>
         </ThemeProvider>
       </QueryClientProvider>
     </StrictMode>,

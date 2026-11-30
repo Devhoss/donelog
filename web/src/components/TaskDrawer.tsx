@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import type { Activity, Category, Task } from '../lib/types';
+import { useUser } from '../lib/user';
 
 function toLocalInput(iso: string | undefined): string {
   if (!iso) return '';
@@ -62,6 +63,7 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
   onClose: () => void;
   onChanged: (t: Task) => void;
 }) {
+  const { timezone } = useUser();
   const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 719px)').matches);
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 719px)');
@@ -234,7 +236,7 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
       {remindOn && (
         <div style={{ marginBottom: 12 }}>
           <div className="field">
-            <label htmlFor="f-remindat">remind_at · Africa/Cairo</label>
+            <label htmlFor="f-remindat">remind_at · {timezone}</label>
             <input id="f-remindat" type="datetime-local" value={remindAt} onChange={(e) => { setRemindAt(e.target.value); void save({ remind_at: e.target.value ? new Date(e.target.value).toISOString() : '' }); }} />
           </div>
           <p style={{ margin: '8px 0 0', fontSize: 12, lineHeight: 1.55, color: 'var(--faint)' }}>Defaults to the due time when one is set, otherwise 09:00 local. Delivered by the <b>Telegram bot</b> in MVP; Web Push is a v2 swap behind the same scheduler.</p>

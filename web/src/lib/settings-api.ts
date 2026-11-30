@@ -1,7 +1,9 @@
 import { url } from './api';
+import { resolveTimezone } from './timezone';
 import type { AccentName, Category, ThemeName } from './types';
 
 export interface LiveSettings {
+  timezone: string;
   theme: ThemeName;
   accent: AccentName;
   digest_on: boolean;
@@ -55,6 +57,7 @@ export function normalizeSettings(raw: unknown): LiveSettings {
   const remind = typeof r.remind_default === 'boolean' ? r.remind_default : r.remind_default === 'true';
   const defCat = r.default_category_id;
   return {
+    timezone: resolveTimezone(r.timezone),
     theme: (r.theme as ThemeName) ?? 'near-black',
     accent: (r.accent as AccentName) ?? 'white',
     digest_on: !!r.digest_on,
