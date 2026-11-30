@@ -217,7 +217,7 @@ export function Today({
         </div>
       )}
 
-      {all.isLoading && <p>Loading…</p>}
+      {all.isLoading && <p aria-busy="true">Loading your ledger…</p>}
       {all.isError && (
         <div className="empty">
           Could not load tasks. <button className="btn" onClick={() => void all.refetch()}>Retry</button>
@@ -225,8 +225,8 @@ export function Today({
       )}
       {!all.isLoading && !all.isError && tasks.length === 0 && (
         <div className="empty">
-          <b>Nothing here.</b>
-          Capture something above.
+          <b>Nothing here yet.</b>
+          <p>Capture your first task above — type it in plain words and DoneLog keeps the proof, not the clutter.</p>
         </div>
       )}
 

@@ -102,7 +102,10 @@ button{cursor:pointer;background:none;border:0;color:inherit}
 /* ---------- buttons / pills / keys ---------- */
 .btn{display:inline-flex;align-items:center;gap:7px;padding:8px 13px;border-radius:var(--r-s);border:1px solid var(--line);
   background:var(--ink-2);color:var(--text);font-size:13.5px;transition:.16s;white-space:nowrap}
+.btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
 .btn:hover{background:var(--ink-3);border-color:color-mix(in srgb,var(--text) 18%,var(--line));transform:translateY(-1px)}
+.btn.primary:disabled{opacity:.38}
+.empty p{margin:6px 0 0;font-size:13px;color:var(--dim)}
 .btn:active{transform:translateY(0)}
 .btn svg{width:15px;height:15px}
 .btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
