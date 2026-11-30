@@ -44,15 +44,23 @@ stays in place but is no longer read or written by the server.
 
 Timezone source: each user's own `users.timezone` (default `Africa/Cairo`).
 The scheduler digest reads the per-user timezone; review boundaries, export
-month boundaries, and today/reminder defaults read the shared-ledger
-location, which is the earliest user's timezone (falling back to
-`Africa/Cairo`); behaviour is identical when it is `Africa/Cairo`.
+month boundaries, and today/reminder defaults read the ledger location,
+which is the earliest user's timezone (falling back to `Africa/Cairo`);
+behaviour is identical when it is `Africa/Cairo`.
 
-Shared-ledger limitation (v1, explicit): tasks and categories are NOT scoped
-per user — all logged-in users see and edit the same ledger, and per-task
-reminders fan out to every paired user. Only accounts, sessions, settings
-(including Telegram pairing), and timezone are per-user; per-user data
-scoping for tasks/categories is a v2 limitation, not implemented here.
+Per-user ledger: every task, category, and activity row belongs to exactly
+one user (`tasks.user_id`, `categories.user_id`; migration
+`006_per_user_ledger.sql`). Every task/category/activity query is scoped to
+the session user: a second account sees only its own tasks, categories,
+activity, review, and export. Fetching, updating, transitioning, archiving,
+stop/resume-series, or deleting a row owned by another user behaves as
+missing → `404` (or `400` for a `category_id`/default-category reference to
+another user's category). Seeded categories (Work, Money, Personal, Admin,
+Health) are copied per user at signup — `categories` is unique on
+`(user_id, name)`, so each user can independently archive/rename/create
+categories with the same names. Data predating this migration was wiped
+(test data); there is no legacy ownership to preserve — on an empty DB the
+first signup is seeded fresh.
 
 ## Task shape
 
@@ -72,8 +80,8 @@ scoping for tasks/categories is a v2 limitation, not implemented here.
 }
 ```
 
-Categories are seeded: Work `#0A84FF`, Money `#30D158`, Personal `#FF9F0A`,
-Admin `#BF5AF2`, Health `#FF375F` (ids 1–5 on a fresh DB).
+Categories are seeded per user: Work `#0A84FF`, Money `#30D158`, Personal `#FF9F0A`,
+Admin `#BF5AF2`, Health `#FF375F` (each user gets its own copies at signup).
 
 ## Endpoints
 
@@ -147,8 +155,11 @@ the target state is also a no-op (no extra activity row).
 { "since": 0, "seq": 42, "tasks": [...], "activity": [...], "categories": [...] }
 ```
 
-Returns every task/activity/category row with `seq > since`, each ordered by
-`seq ASC`. `seq` is the current global `change_seq`. There are no tombstones:
+Returns every task/activity/category row **of the session user** with
+`seq > since`, each ordered by `seq ASC`. `seq` is the current global
+`change_seq` (see "Seq / delta contract" below — the counter stays global on
+purpose, so the delta stays gapless across all writes; filtering by user is
+what keeps each client's replay isolated). There are no tombstones:
 abandoned/skipped rows are still rows, with new status and new `seq`.
 Settings are per-user and are NOT part of this delta — each client
 re-fetches its own `/api/settings` (settings writes still bump the global
@@ -170,7 +181,12 @@ must be tested through NPM and Tailscale Serve early.
 
 ## Seq / delta contract
 
-- `meta.change_seq` is a single global monotonic counter.
+- `meta.change_seq` is a single global monotonic counter (kept global even
+  with per-user ledgers: a per-user seq would fragment the `/changes` delta
+  and force gap-tracking across users; the per-user filter on `/changes`
+  already guarantees a client only replays its own rows, and the SSE
+  broadcast of the global seq tells every connected client to re-fetch its
+  own filtered delta — no per-user SSE channels needed).
 - Every write runs in one SQLite transaction (`BEGIN` … `COMMIT`, WAL,
   single-writer connection). Inside that transaction the counter is
   incremented and the new value stamped as `seq` on every row the write
@@ -183,7 +199,9 @@ must be tested through NPM and Tailscale Serve early.
   concurrent writes; there are no lost or duplicated seqs.
 - `processed_ops(client_op_id PK, processed_at)` is dedupe only. It is the
   server's record of seen client ops; the offline queue itself is
-  client-side.
+  client-side. Dedupe stays global across users: `client_op_id` values are
+  client-generated UUIDs, unique in practice — replaying an op id used by
+  another account is a no-op/conflict, never a second task.
 - `activity_log` is append-only: `event IN
   (created|completed|abandoned|deferred|reopened|skipped)`. Rows are never
   updated or deleted.
@@ -246,13 +264,13 @@ never touch another user's row.
 - `POST /api/settings/telegram/connect` `{token, chat_id}` — calls Telegram `getMe` (custom HTTP client, base URL overridable via `DONELOG_TELEGRAM_API_BASE`) then sends a test message. On success stores the token, `tg_bot` (`@username`), `tg_chat`, `tg_connected=true` **on the session user's own row**, bumps `seq`, returns `200 {"settings":...}` (no token). Each user pairs their own bot/chat. On any Telegram failure → `502 {"error": ...}` and **nothing is stored**.
 - `POST /api/settings/telegram/disconnect` → clears the session user's token and sets their `tg_connected=false`, bumps `seq`, returns `200 {"settings":...}`. Other users' pairings are unaffected.
 
-### Review (SQL aggregates)
+### Review (SQL aggregates — the session user's ledger only)
 
 - `GET /api/review?range=week|month|year|all` (default `month`, Africa/Cairo boundaries) → `200 {"range","done","abandoned","skipped","still_open","overdue","completion_rate","by_category","monthly","longest_open","abandoned_list"}`. `done`/`abandoned`/`skipped` count tasks closed inside the range (`all` = lifetime); `still_open`/`overdue` are current (`overdue` = open/deferred with `due_at < today`). `completion_rate = done/(done+abandoned)` (`0` when denominator is 0). `monthly` is 12 `{month:YYYY-MM, done}` entries, oldest first, done counts per calendar month. `longest_open` is the 5 oldest open/deferred tasks with `days_open` in whole days (Africa/Cairo). `abandoned_list` contains `{id,title,reason,abandoned_at}` inside the range. Invalid range → `400`.
 
 ### Export
 
-- `GET /api/export.json` → `200 {"tasks","activity","categories","settings","exported_at"}` — full ledger snapshot; `settings` is the session user's public shape above (no token).
+- `GET /api/export.json` → `200 {"tasks","activity","categories","settings","exported_at"}` — the session user's full ledger snapshot; `settings` is the session user's public shape above (no token).
 - `GET /api/export/markdown?month=YYYY-MM` (default current month, Africa/Cairo) → `200 text/markdown`. Format:
 
   ```markdown
@@ -279,7 +297,7 @@ never touch another user's row.
 
 ### Scheduler / reminders (in-process)
 
-- `main` runs a 30s ticker goroutine. Each tick: (a) sends due per-task reminders (`reminder_enabled && remind_at <= now && status in (open,deferred)`, not already recorded) to **every paired user** — each user receives the shared-ledger reminder on their own paired chat; (b) for **each user**, at or after their `digest_time` in **their own timezone** on the current day, if their `digest_on` is set and they are paired, sends the daily digest `DoneLog · <date>` with `DUE TODAY (n)`, `OVERDUE (n)`, `FLAGGED (n)` sections (content is the shared ledger, delivered per user). Both go through the Telegram transport interface (real HTTP POST in production, fake in tests).
+- `main` runs a 30s ticker goroutine. Each tick: (a) sends due per-task reminders (`reminder_enabled && remind_at <= now && status in (open,deferred)`, not already recorded) to the task's **owner only** — the reminder goes to the owner's own paired chat, using the owner's settings; a task never notifies another account; (b) for **each user**, at or after their `digest_time` in **their own timezone** on the current day, if their `digest_on` is set and they are paired, sends the daily digest `DoneLog · <date>` with `DUE TODAY (n)`, `OVERDUE (n)`, `FLAGGED (n)` sections (content is that user's own ledger only). Both go through the Telegram transport interface (real HTTP POST in production, fake in tests).
 - Dedupe table `sent_reminders(dedupe_key PK, sent_at)`: per-task keys `task:<id>:<remind_at>:user:<user_id>`, digest keys `digest:YYYY-MM-DD:user:<user_id>`. Survives restarts, so each reminder/digest sends exactly once per user.
 - Retry with backoff (100ms/200ms/400ms) on Telegram 5xx / network errors; on 4xx the send is recorded and skipped (no retry). A message that fails with 5xx after retries is **not** recorded and is retried on the next tick.
 - Telegram base URL: env `DONELOG_TELEGRAM_API_BASE` (default `https://api.telegram.org`).

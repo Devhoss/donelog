@@ -11,13 +11,18 @@ import (
 )
 
 func (a *API) stopSeries(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
 	id, err := parseID(r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
 		return
 	}
 	_, _ = io.Copy(io.Discard, r.Body)
-	t, err := a.Store.StopSeries(id)
+	t, err := a.Store.StopSeries(user.ID, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -26,13 +31,18 @@ func (a *API) stopSeries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) resumeSeries(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
 	id, err := parseID(r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
 		return
 	}
 	_, _ = io.Copy(io.Discard, r.Body)
-	t, err := a.Store.ResumeSeries(id)
+	t, err := a.Store.ResumeSeries(user.ID, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -41,6 +51,11 @@ func (a *API) resumeSeries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) createCategory(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
 	var body struct {
 		Name  string `json:"name"`
 		Color string `json:"color"`
@@ -49,7 +64,7 @@ func (a *API) createCategory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
-	c, err := a.Store.CreateCategory(body.Name, body.Color)
+	c, err := a.Store.CreateCategory(user.ID, body.Name, body.Color)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -58,6 +73,11 @@ func (a *API) createCategory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) updateCategory(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
 	id, err := parseID(r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
@@ -71,7 +91,7 @@ func (a *API) updateCategory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
-	c, err := a.Store.UpdateCategory(id, body.Name, body.Color)
+	c, err := a.Store.UpdateCategory(user.ID, id, body.Name, body.Color)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -80,13 +100,18 @@ func (a *API) updateCategory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) archiveCategory(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
 	id, err := parseID(r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
 		return
 	}
 	_, _ = io.Copy(io.Discard, r.Body)
-	c, err := a.Store.ArchiveCategory(id)
+	c, err := a.Store.ArchiveCategory(user.ID, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -95,13 +120,18 @@ func (a *API) archiveCategory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) restoreCategory(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
 	id, err := parseID(r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
 		return
 	}
 	_, _ = io.Copy(io.Discard, r.Body)
-	c, err := a.Store.RestoreCategory(id)
+	c, err := a.Store.RestoreCategory(user.ID, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -241,8 +271,13 @@ func (a *API) telegramDisconnect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) review(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
 	rangeStr := r.URL.Query().Get("range")
-	res, err := a.Store.Review(rangeStr, time.Now())
+	res, err := a.Store.Review(user.ID, rangeStr, time.Now())
 	if err != nil {
 		writeErr(w, err)
 		return

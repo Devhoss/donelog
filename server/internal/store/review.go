@@ -45,7 +45,7 @@ type ReviewResult struct {
 	AbandonedList  []AbandonedItem `json:"abandoned_list"`
 }
 
-func (s *Store) Review(rangeStr string, now time.Time) (ReviewResult, error) {
+func (s *Store) Review(userID int64, rangeStr string, now time.Time) (ReviewResult, error) {
 	res := ReviewResult{ByCategory: []ByCategory{}, Monthly: []MonthlyPoint{}, LongestOpen: []LongestOpen{}, AbandonedList: []AbandonedItem{}}
 	if rangeStr == "" {
 		rangeStr = "month"
@@ -84,35 +84,35 @@ func (s *Store) Review(rangeStr string, now time.Time) (ReviewResult, error) {
 		return n
 	}
 	if useRange {
-		res.Done = count(`SELECT COUNT(*) FROM tasks WHERE status='done' AND completed_at >= ? AND completed_at < ?`, startStr, endStr)
-		res.Abandoned = count(`SELECT COUNT(*) FROM tasks WHERE status='abandoned' AND abandoned_at >= ? AND abandoned_at < ?`, startStr, endStr)
-		res.Skipped = count(`SELECT COUNT(*) FROM tasks WHERE status='skipped' AND updated_at >= ? AND updated_at < ?`, startStr, endStr)
+		res.Done = count(`SELECT COUNT(*) FROM tasks WHERE user_id=? AND status='done' AND completed_at >= ? AND completed_at < ?`, userID, startStr, endStr)
+		res.Abandoned = count(`SELECT COUNT(*) FROM tasks WHERE user_id=? AND status='abandoned' AND abandoned_at >= ? AND abandoned_at < ?`, userID, startStr, endStr)
+		res.Skipped = count(`SELECT COUNT(*) FROM tasks WHERE user_id=? AND status='skipped' AND updated_at >= ? AND updated_at < ?`, userID, startStr, endStr)
 	} else {
-		res.Done = count(`SELECT COUNT(*) FROM tasks WHERE status='done'`)
-		res.Abandoned = count(`SELECT COUNT(*) FROM tasks WHERE status='abandoned'`)
-		res.Skipped = count(`SELECT COUNT(*) FROM tasks WHERE status='skipped'`)
+		res.Done = count(`SELECT COUNT(*) FROM tasks WHERE user_id=? AND status='done'`, userID)
+		res.Abandoned = count(`SELECT COUNT(*) FROM tasks WHERE user_id=? AND status='abandoned'`, userID)
+		res.Skipped = count(`SELECT COUNT(*) FROM tasks WHERE user_id=? AND status='skipped'`, userID)
 	}
-	res.StillOpen = count(`SELECT COUNT(*) FROM tasks WHERE status IN ('open','deferred')`)
+	res.StillOpen = count(`SELECT COUNT(*) FROM tasks WHERE user_id=? AND status IN ('open','deferred')`, userID)
 	todayStr := nowCairo.Format("2006-01-02")
-	res.Overdue = count(`SELECT COUNT(*) FROM tasks WHERE status IN ('open','deferred') AND due_at IS NOT NULL AND due_at < ?`, todayStr)
+	res.Overdue = count(`SELECT COUNT(*) FROM tasks WHERE user_id=? AND status IN ('open','deferred') AND due_at IS NOT NULL AND due_at < ?`, userID, todayStr)
 	denom := res.Done + res.Abandoned
 	if denom > 0 {
 		res.CompletionRate = float64(res.Done) / float64(denom)
 	}
-	cats, err := s.ListCategories()
+	cats, err := s.ListCategories(userID)
 	if err != nil {
 		return res, err
 	}
 	for _, c := range cats {
 		var d, a, o int
 		if useRange {
-			_ = s.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE category_id=? AND status='done' AND completed_at >= ? AND completed_at < ?`, c.ID, startStr, endStr).Scan(&d)
-			_ = s.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE category_id=? AND status='abandoned' AND abandoned_at >= ? AND abandoned_at < ?`, c.ID, startStr, endStr).Scan(&a)
+			_ = s.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE user_id=? AND category_id=? AND status='done' AND completed_at >= ? AND completed_at < ?`, userID, c.ID, startStr, endStr).Scan(&d)
+			_ = s.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE user_id=? AND category_id=? AND status='abandoned' AND abandoned_at >= ? AND abandoned_at < ?`, userID, c.ID, startStr, endStr).Scan(&a)
 		} else {
-			_ = s.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE category_id=? AND status='done'`, c.ID).Scan(&d)
-			_ = s.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE category_id=? AND status='abandoned'`, c.ID).Scan(&a)
+			_ = s.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE user_id=? AND category_id=? AND status='done'`, userID, c.ID).Scan(&d)
+			_ = s.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE user_id=? AND category_id=? AND status='abandoned'`, userID, c.ID).Scan(&a)
 		}
-		_ = s.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE category_id=? AND status IN ('open','deferred')`, c.ID).Scan(&o)
+		_ = s.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE user_id=? AND category_id=? AND status IN ('open','deferred')`, userID, c.ID).Scan(&o)
 		if d == 0 && a == 0 && o == 0 {
 			continue
 		}
@@ -126,10 +126,10 @@ func (s *Store) Review(rangeStr string, now time.Time) (ReviewResult, error) {
 		ms := base.AddDate(0, -i, 0)
 		me := ms.AddDate(0, 1, 0)
 		label := ms.Format("2006-01")
-		n := count(`SELECT COUNT(*) FROM tasks WHERE status='done' AND completed_at >= ? AND completed_at < ?`, fmtTime(ms.UTC()), fmtTime(me.UTC()))
+		n := count(`SELECT COUNT(*) FROM tasks WHERE user_id=? AND status='done' AND completed_at >= ? AND completed_at < ?`, userID, fmtTime(ms.UTC()), fmtTime(me.UTC()))
 		res.Monthly = append(res.Monthly, MonthlyPoint{Month: label, Done: n})
 	}
-	rows, err := s.DB.Query(`SELECT id,title,created_at FROM tasks WHERE status IN ('open','deferred') ORDER BY created_at ASC, id ASC LIMIT 5`)
+	rows, err := s.DB.Query(`SELECT id,title,created_at FROM tasks WHERE user_id=? AND status IN ('open','deferred') ORDER BY created_at ASC, id ASC LIMIT 5`, userID)
 	if err != nil {
 		return res, err
 	}
@@ -154,7 +154,7 @@ func (s *Store) Review(rangeStr string, now time.Time) (ReviewResult, error) {
 	}
 	rows.Close()
 	if useRange {
-		ar, err := s.DB.Query(`SELECT id,title,abandoned_reason,abandoned_at FROM tasks WHERE status='abandoned' AND abandoned_at >= ? AND abandoned_at < ? ORDER BY abandoned_at DESC`, startStr, endStr)
+		ar, err := s.DB.Query(`SELECT id,title,abandoned_reason,abandoned_at FROM tasks WHERE user_id=? AND status='abandoned' AND abandoned_at >= ? AND abandoned_at < ? ORDER BY abandoned_at DESC`, userID, startStr, endStr)
 		if err != nil {
 			return res, err
 		}
@@ -177,7 +177,7 @@ func (s *Store) Review(rangeStr string, now time.Time) (ReviewResult, error) {
 		}
 		ar.Close()
 	} else {
-		ar, err := s.DB.Query(`SELECT id,title,abandoned_reason,abandoned_at FROM tasks WHERE status='abandoned' ORDER BY abandoned_at DESC`)
+		ar, err := s.DB.Query(`SELECT id,title,abandoned_reason,abandoned_at FROM tasks WHERE user_id=? AND status='abandoned' ORDER BY abandoned_at DESC`, userID)
 		if err != nil {
 			return res, err
 		}

@@ -33,6 +33,7 @@ func todayCairo() string { return NowCairo().Format("2006-01-02") }
 
 type Task struct {
 	ID                int64   `json:"id"`
+	UserID            int64   `json:"user_id,omitempty"`
 	ClientOpID        *string `json:"client_op_id,omitempty"`
 	Title             string  `json:"title"`
 	CategoryID        *int64  `json:"category_id,omitempty"`
@@ -60,6 +61,7 @@ type Task struct {
 
 type Category struct {
 	ID        int64  `json:"id"`
+	UserID    int64  `json:"user_id,omitempty"`
 	Name      string `json:"name"`
 	Color     string `json:"color"`
 	SortOrder int    `json:"sort_order"`
@@ -87,7 +89,8 @@ type ChangesResult struct {
 }
 
 type CreateInput struct {
-	ClientOpID string
+	UserID          int64
+	ClientOpID      string
 	Title      string
 	CategoryID *int64
 	Notes      string
@@ -100,6 +103,7 @@ type CreateInput struct {
 }
 
 type UpdateInput struct {
+	UserID            int64
 	Title             *string
 	CategoryID        *int64
 	Notes             *string
@@ -115,7 +119,8 @@ type UpdateInput struct {
 }
 
 type TransitionInput struct {
-	Action        string
+	UserID          int64
+	Action          string
 	Reason        string
 	DeferredUntil string
 	ClientOpID    string
@@ -161,7 +166,7 @@ func scanTask(row interface {
 	var clientOpID, dueAt, dueTime, completedAt, abandonedAt, abandonedReason, deferredUntil, recAnchor, recEnd, seriesStopped, instanceDate, remindAt sql.NullString
 	var categoryID, instanceOfID sql.NullInt64
 	var reminderEnabled int
-	err := row.Scan(&t.ID, &clientOpID, &t.Title, &categoryID, &t.Status, &t.Notes, &t.Priority, &dueAt, &dueTime, &completedAt, &abandonedAt, &abandonedReason, &deferredUntil, &t.Recurrence, &recAnchor, &recEnd, &seriesStopped, &instanceOfID, &instanceDate, &remindAt, &reminderEnabled, &t.Seq, &t.CreatedAt, &t.UpdatedAt)
+	err := row.Scan(&t.ID, &t.UserID, &clientOpID, &t.Title, &categoryID, &t.Status, &t.Notes, &t.Priority, &dueAt, &dueTime, &completedAt, &abandonedAt, &abandonedReason, &deferredUntil, &t.Recurrence, &recAnchor, &recEnd, &seriesStopped, &instanceOfID, &instanceDate, &remindAt, &reminderEnabled, &t.Seq, &t.CreatedAt, &t.UpdatedAt)
 	if err != nil {
 		return t, err
 	}
@@ -199,10 +204,10 @@ func nullIntPtr(n sql.NullInt64) *int64 {
 	return &v
 }
 
-const taskColumns = `id,client_op_id,title,category_id,status,notes,priority,due_at,due_time,completed_at,abandoned_at,abandoned_reason,deferred_until,recurrence,recurrence_anchor,recurrence_end_date,series_stopped_at,instance_of_id,instance_date,remind_at,reminder_enabled,seq,created_at,updated_at`
+const taskColumns = `id,user_id,client_op_id,title,category_id,status,notes,priority,due_at,due_time,completed_at,abandoned_at,abandoned_reason,deferred_until,recurrence,recurrence_anchor,recurrence_end_date,series_stopped_at,instance_of_id,instance_date,remind_at,reminder_enabled,seq,created_at,updated_at`
 
-func getTaskTx(tx *sql.Tx, id int64) (Task, error) {
-	row := tx.QueryRow(`SELECT `+taskColumns+` FROM tasks WHERE id=?`, id)
+func getTaskTx(tx *sql.Tx, userID, id int64) (Task, error) {
+	row := tx.QueryRow(`SELECT `+taskColumns+` FROM tasks WHERE id=? AND user_id=?`, id, userID)
 	t, err := scanTask(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
@@ -210,8 +215,8 @@ func getTaskTx(tx *sql.Tx, id int64) (Task, error) {
 	return t, err
 }
 
-func getTaskDB(db *sql.DB, id int64) (Task, error) {
-	row := db.QueryRow(`SELECT `+taskColumns+` FROM tasks WHERE id=?`, id)
+func getTaskDB(db *sql.DB, userID, id int64) (Task, error) {
+	row := db.QueryRow(`SELECT `+taskColumns+` FROM tasks WHERE id=? AND user_id=?`, id, userID)
 	t, err := scanTask(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
@@ -219,7 +224,7 @@ func getTaskDB(db *sql.DB, id int64) (Task, error) {
 	return t, err
 }
 
-func (s *Store) GetTask(id int64) (Task, error) { return getTaskDB(s.DB, id) }
+func (s *Store) GetTask(userID, id int64) (Task, error) { return getTaskDB(s.DB, userID, id) }
 
 func validPriority(p string) bool { return p == "none" || p == "flag" }
 func validRecurrence(r string) bool {
@@ -269,9 +274,9 @@ func (s *Store) CreateTask(in CreateInput) (Task, bool, error) {
 	defer tx.Rollback()
 	if in.ClientOpID != "" {
 		var existingID int64
-		err := tx.QueryRow(`SELECT id FROM tasks WHERE client_op_id=?`, in.ClientOpID).Scan(&existingID)
+		err := tx.QueryRow(`SELECT id FROM tasks WHERE client_op_id=? AND user_id=?`, in.ClientOpID, in.UserID).Scan(&existingID)
 		if err == nil {
-			t, err := getTaskTx(tx, existingID)
+			t, err := getTaskTx(tx, in.UserID, existingID)
 			if err != nil {
 				return Task{}, false, err
 			}
@@ -290,7 +295,7 @@ func (s *Store) CreateTask(in CreateInput) (Task, bool, error) {
 	}
 	if in.CategoryID != nil {
 		var n int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM categories WHERE id=?`, *in.CategoryID).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM categories WHERE id=? AND user_id=?`, *in.CategoryID, in.UserID).Scan(&n); err != nil {
 			return Task{}, false, err
 		}
 		if n == 0 {
@@ -313,8 +318,8 @@ func (s *Store) CreateTask(in CreateInput) (Task, bool, error) {
 	if in.ReminderEnabled != nil && *in.ReminderEnabled {
 		reminderInt = 1
 	}
-	res, err := tx.Exec(`INSERT INTO tasks(client_op_id,title,category_id,status,notes,priority,due_at,due_time,recurrence,instance_date,remind_at,reminder_enabled,seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		nullStr(in.ClientOpID), title, in.CategoryID, "open", in.Notes, priority, in.DueAt, in.DueTime, recurrence, instanceDate, in.RemindAt, reminderInt, seq, nowStr, nowStr)
+	res, err := tx.Exec(`INSERT INTO tasks(user_id,client_op_id,title,category_id,status,notes,priority,due_at,due_time,recurrence,instance_date,remind_at,reminder_enabled,seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		in.UserID, nullStr(in.ClientOpID), title, in.CategoryID, "open", in.Notes, priority, in.DueAt, in.DueTime, recurrence, instanceDate, in.RemindAt, reminderInt, seq, nowStr, nowStr)
 	if err != nil {
 		return Task{}, false, err
 	}
@@ -327,7 +332,7 @@ func (s *Store) CreateTask(in CreateInput) (Task, bool, error) {
 	if err := insertActivity(tx, id, "created", "", seq, now); err != nil {
 		return Task{}, false, err
 	}
-	t, err := getTaskTx(tx, id)
+	t, err := getTaskTx(tx, in.UserID, id)
 	if err != nil {
 		return Task{}, false, err
 	}
@@ -352,19 +357,19 @@ func maxSeq(a, b int64) int64 {
 	return b
 }
 
-func (s *Store) ListTasks(view string) ([]Task, error) {
+func (s *Store) ListTasks(userID int64, view string) ([]Task, error) {
 	var rows *sql.Rows
 	var err error
 	switch view {
 	case "", "all":
-		rows, err = s.DB.Query(`SELECT ` + taskColumns + ` FROM tasks ORDER BY seq ASC, id ASC`)
+		rows, err = s.DB.Query(`SELECT `+taskColumns+` FROM tasks WHERE user_id=? ORDER BY seq ASC, id ASC`, userID)
 	case "today":
 		today := s.now().Format("2006-01-02")
-		rows, err = s.DB.Query(`SELECT `+taskColumns+` FROM tasks WHERE status IN ('open','deferred') AND due_at IS NOT NULL AND due_at <= ? ORDER BY CASE WHEN priority='flag' THEN 0 ELSE 1 END, due_at ASC, id ASC`, today)
+		rows, err = s.DB.Query(`SELECT `+taskColumns+` FROM tasks WHERE user_id=? AND status IN ('open','deferred') AND due_at IS NOT NULL AND due_at <= ? ORDER BY CASE WHEN priority='flag' THEN 0 ELSE 1 END, due_at ASC, id ASC`, userID, today)
 	case "done":
-		rows, err = s.DB.Query(`SELECT ` + taskColumns + ` FROM tasks WHERE status='done' ORDER BY completed_at DESC, id DESC`)
+		rows, err = s.DB.Query(`SELECT `+taskColumns+` FROM tasks WHERE user_id=? AND status='done' ORDER BY completed_at DESC, id DESC`, userID)
 	case "open":
-		rows, err = s.DB.Query(`SELECT ` + taskColumns + ` FROM tasks WHERE status='open' ORDER BY due_at ASC, id ASC`)
+		rows, err = s.DB.Query(`SELECT `+taskColumns+` FROM tasks WHERE user_id=? AND status='open' ORDER BY due_at ASC, id ASC`, userID)
 	default:
 		return nil, fmt.Errorf("%w: invalid view", ErrBadRequest)
 	}
@@ -383,8 +388,11 @@ func (s *Store) ListTasks(view string) ([]Task, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) ListCategories() ([]Category, error) {
-	rows, err := s.DB.Query(`SELECT id,name,color,sort_order,archived,seq,created_at,updated_at FROM categories ORDER BY sort_order ASC, id ASC`)
+func (s *Store) ListCategories(userID int64) ([]Category, error) {
+	if err := s.ensureUserCategories(userID); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.Query(`SELECT id,user_id,name,color,sort_order,archived,seq,created_at,updated_at FROM categories WHERE user_id=? ORDER BY sort_order ASC, id ASC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -393,7 +401,7 @@ func (s *Store) ListCategories() ([]Category, error) {
 	for rows.Next() {
 		var c Category
 		var archived int
-		if err := rows.Scan(&c.ID, &c.Name, &c.Color, &c.SortOrder, &archived, &c.Seq, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.UserID, &c.Name, &c.Color, &c.SortOrder, &archived, &c.Seq, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
 		c.Archived = archived == 1
@@ -412,7 +420,7 @@ func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
 		return Task{}, err
 	}
 	defer tx.Rollback()
-	cur, err := getTaskTx(tx, id)
+	cur, err := getTaskTx(tx, in.UserID, id)
 	if err != nil {
 		return Task{}, err
 	}
@@ -424,7 +432,7 @@ func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
 	}
 	if in.CategoryID != nil {
 		var n int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM categories WHERE id=?`, *in.CategoryID).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM categories WHERE id=? AND user_id=?`, *in.CategoryID, in.UserID).Scan(&n); err != nil {
 			return Task{}, err
 		}
 		if n == 0 {
@@ -510,12 +518,12 @@ func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
 	if cur.ReminderEnabled {
 		reminderInt = 1
 	}
-	_, err = tx.Exec(`UPDATE tasks SET title=?,category_id=?,notes=?,priority=?,due_at=?,due_time=?,recurrence=?,recurrence_anchor=?,recurrence_end_date=?,deferred_until=?,remind_at=?,reminder_enabled=?,seq=?,updated_at=? WHERE id=?`,
-		cur.Title, cur.CategoryID, cur.Notes, cur.Priority, cur.DueAt, cur.DueTime, cur.Recurrence, cur.RecurrenceAnchor, cur.RecurrenceEndDate, cur.DeferredUntil, cur.RemindAt, reminderInt, seq, nowStr, id)
+	_, err = tx.Exec(`UPDATE tasks SET title=?,category_id=?,notes=?,priority=?,due_at=?,due_time=?,recurrence=?,recurrence_anchor=?,recurrence_end_date=?,deferred_until=?,remind_at=?,reminder_enabled=?,seq=?,updated_at=? WHERE id=? AND user_id=?`,
+		cur.Title, cur.CategoryID, cur.Notes, cur.Priority, cur.DueAt, cur.DueTime, cur.Recurrence, cur.RecurrenceAnchor, cur.RecurrenceEndDate, cur.DeferredUntil, cur.RemindAt, reminderInt, seq, nowStr, id, in.UserID)
 	if err != nil {
 		return Task{}, err
 	}
-	t, err := getTaskTx(tx, id)
+	t, err := getTaskTx(tx, in.UserID, id)
 	if err != nil {
 		return Task{}, err
 	}
@@ -576,7 +584,7 @@ func (s *Store) spawnNext(tx *sql.Tx, cur Task, now time.Time, nowStr string) (i
 	}
 	if rootID != cur.ID {
 		var rootStopped sql.NullString
-		if err := tx.QueryRow(`SELECT series_stopped_at FROM tasks WHERE id=?`, rootID).Scan(&rootStopped); err != nil {
+		if err := tx.QueryRow(`SELECT series_stopped_at FROM tasks WHERE id=? AND user_id=?`, rootID, cur.UserID).Scan(&rootStopped); err != nil {
 			if err == sql.ErrNoRows {
 				return 0, nil
 			}
@@ -594,8 +602,8 @@ func (s *Store) spawnNext(tx *sql.Tx, cur Task, now time.Time, nowStr string) (i
 	if err != nil {
 		return 0, err
 	}
-	res, err := tx.Exec(`INSERT INTO tasks(title,category_id,status,notes,priority,due_at,due_time,recurrence,recurrence_anchor,recurrence_end_date,instance_of_id,instance_date,seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		cur.Title, cur.CategoryID, "open", cur.Notes, cur.Priority, nextStr, cur.DueTime, cur.Recurrence, cur.RecurrenceAnchor, cur.RecurrenceEndDate, rootID, nextStr, seq, nowStr, nowStr)
+	res, err := tx.Exec(`INSERT INTO tasks(user_id,title,category_id,status,notes,priority,due_at,due_time,recurrence,recurrence_anchor,recurrence_end_date,instance_of_id,instance_date,seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		cur.UserID, cur.Title, cur.CategoryID, "open", cur.Notes, cur.Priority, nextStr, cur.DueTime, cur.Recurrence, cur.RecurrenceAnchor, cur.RecurrenceEndDate, rootID, nextStr, seq, nowStr, nowStr)
 	if err != nil {
 		return 0, err
 	}
@@ -620,7 +628,7 @@ func (s *Store) Transition(id int64, in TransitionInput) (Task, error) {
 		return Task{}, err
 	}
 	defer tx.Rollback()
-	cur, err := getTaskTx(tx, id)
+	cur, err := getTaskTx(tx, in.UserID, id)
 	if err != nil {
 		return Task{}, err
 	}
@@ -688,7 +696,7 @@ func (s *Store) Transition(id int64, in TransitionInput) (Task, error) {
 		cur.Status = "done"
 		cur.CompletedAt = &nowStr
 		cur.DeferredUntil = nil
-		_, err = tx.Exec(`UPDATE tasks SET status='done',completed_at=?,deferred_until=NULL,seq=?,updated_at=? WHERE id=?`, nowStr, seq, nowStr, id)
+		_, err = tx.Exec(`UPDATE tasks SET status='done',completed_at=?,deferred_until=NULL,seq=?,updated_at=? WHERE id=? AND user_id=?`, nowStr, seq, nowStr, id, in.UserID)
 	case "abandon":
 		event = "abandoned"
 		reason := strings.TrimSpace(in.Reason)
@@ -696,13 +704,13 @@ func (s *Store) Transition(id int64, in TransitionInput) (Task, error) {
 		cur.AbandonedAt = &nowStr
 		cur.AbandonedReason = &reason
 		cur.DeferredUntil = nil
-		_, err = tx.Exec(`UPDATE tasks SET status='abandoned',abandoned_at=?,abandoned_reason=?,deferred_until=NULL,seq=?,updated_at=? WHERE id=?`, nowStr, reason, seq, nowStr, id)
+		_, err = tx.Exec(`UPDATE tasks SET status='abandoned',abandoned_at=?,abandoned_reason=?,deferred_until=NULL,seq=?,updated_at=? WHERE id=? AND user_id=?`, nowStr, reason, seq, nowStr, id, in.UserID)
 	case "defer":
 		event = "deferred"
 		v := strings.TrimSpace(in.DeferredUntil)
 		cur.Status = "deferred"
 		cur.DeferredUntil = &v
-		_, err = tx.Exec(`UPDATE tasks SET status='deferred',deferred_until=?,seq=?,updated_at=? WHERE id=?`, v, seq, nowStr, id)
+		_, err = tx.Exec(`UPDATE tasks SET status='deferred',deferred_until=?,seq=?,updated_at=? WHERE id=? AND user_id=?`, v, seq, nowStr, id, in.UserID)
 	case "reopen":
 		event = "reopened"
 		cur.Status = "open"
@@ -710,12 +718,12 @@ func (s *Store) Transition(id int64, in TransitionInput) (Task, error) {
 		cur.AbandonedAt = nil
 		cur.AbandonedReason = nil
 		cur.DeferredUntil = nil
-		_, err = tx.Exec(`UPDATE tasks SET status='open',completed_at=NULL,abandoned_at=NULL,abandoned_reason=NULL,deferred_until=NULL,seq=?,updated_at=? WHERE id=?`, seq, nowStr, id)
+		_, err = tx.Exec(`UPDATE tasks SET status='open',completed_at=NULL,abandoned_at=NULL,abandoned_reason=NULL,deferred_until=NULL,seq=?,updated_at=? WHERE id=? AND user_id=?`, seq, nowStr, id, in.UserID)
 	case "skip":
 		event = "skipped"
 		cur.Status = "skipped"
 		cur.DeferredUntil = nil
-		_, err = tx.Exec(`UPDATE tasks SET status='skipped',deferred_until=NULL,seq=?,updated_at=? WHERE id=?`, seq, nowStr, id)
+		_, err = tx.Exec(`UPDATE tasks SET status='skipped',deferred_until=NULL,seq=?,updated_at=? WHERE id=? AND user_id=?`, seq, nowStr, id, in.UserID)
 	}
 	if err != nil {
 		return Task{}, err
@@ -740,7 +748,7 @@ func (s *Store) Transition(id int64, in TransitionInput) (Task, error) {
 			return Task{}, err
 		}
 	}
-	t, err := getTaskTx(tx, id)
+	t, err := getTaskTx(tx, in.UserID, id)
 	if err != nil {
 		return Task{}, err
 	}
@@ -751,7 +759,7 @@ func (s *Store) Transition(id int64, in TransitionInput) (Task, error) {
 	return t, nil
 }
 
-func (s *Store) Changes(since int64) (ChangesResult, error) {
+func (s *Store) Changes(userID, since int64) (ChangesResult, error) {
 	if since < 0 {
 		since = 0
 	}
@@ -761,7 +769,7 @@ func (s *Store) Changes(since int64) (ChangesResult, error) {
 		return res, err
 	}
 	res.Seq = maxSeqVal
-	rows, err := s.DB.Query(`SELECT `+taskColumns+` FROM tasks WHERE seq > ? ORDER BY seq ASC, id ASC`, since)
+	rows, err := s.DB.Query(`SELECT `+taskColumns+` FROM tasks WHERE seq > ? AND user_id=? ORDER BY seq ASC, id ASC`, since, userID)
 	if err != nil {
 		return res, err
 	}
@@ -777,7 +785,7 @@ func (s *Store) Changes(since int64) (ChangesResult, error) {
 	if err := rows.Err(); err != nil {
 		return res, err
 	}
-	arows, err := s.DB.Query(`SELECT id,task_id,event,note,seq,created_at FROM activity_log WHERE seq > ? ORDER BY seq ASC, id ASC`, since)
+	arows, err := s.DB.Query(`SELECT activity_log.id,activity_log.task_id,activity_log.event,activity_log.note,activity_log.seq,activity_log.created_at FROM activity_log JOIN tasks ON tasks.id=activity_log.task_id WHERE activity_log.seq > ? AND tasks.user_id=? ORDER BY activity_log.seq ASC, activity_log.id ASC`, since, userID)
 	if err != nil {
 		return res, err
 	}
@@ -792,7 +800,7 @@ func (s *Store) Changes(since int64) (ChangesResult, error) {
 	if err := arows.Err(); err != nil {
 		return res, err
 	}
-	crows, err := s.DB.Query(`SELECT id,name,color,sort_order,archived,seq,created_at,updated_at FROM categories WHERE seq > ? ORDER BY seq ASC, id ASC`, since)
+	crows, err := s.DB.Query(`SELECT id,user_id,name,color,sort_order,archived,seq,created_at,updated_at FROM categories WHERE seq > ? AND user_id=? ORDER BY seq ASC, id ASC`, since, userID)
 	if err != nil {
 		return res, err
 	}
@@ -800,7 +808,7 @@ func (s *Store) Changes(since int64) (ChangesResult, error) {
 	for crows.Next() {
 		var c Category
 		var archived int
-		if err := crows.Scan(&c.ID, &c.Name, &c.Color, &c.SortOrder, &archived, &c.Seq, &c.CreatedAt, &c.UpdatedAt); err != nil {
+		if err := crows.Scan(&c.ID, &c.UserID, &c.Name, &c.Color, &c.SortOrder, &archived, &c.Seq, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return res, err
 		}
 		c.Archived = archived == 1

@@ -212,7 +212,7 @@ func (s *Store) UpdateSettings(userID int64, p SettingsPatch) (PublicSettings, e
 	if p.DefaultCatSet {
 		if p.DefaultCategoryID != nil {
 			var n int
-			if err := tx.QueryRow(`SELECT COUNT(*) FROM categories WHERE id=?`, *p.DefaultCategoryID).Scan(&n); err != nil {
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM categories WHERE id=? AND user_id=?`, *p.DefaultCategoryID, userID).Scan(&n); err != nil {
 				return PublicSettings{}, err
 			}
 			if n == 0 {

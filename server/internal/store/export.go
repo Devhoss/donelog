@@ -16,11 +16,11 @@ type ExportResult struct {
 
 func (s *Store) ExportJSON(userID int64) (ExportResult, error) {
 	now := s.now()
-	tasks, err := s.ListTasks("all")
+	tasks, err := s.ListTasks(userID, "all")
 	if err != nil {
 		return ExportResult{}, err
 	}
-	cats, err := s.ListCategories()
+	cats, err := s.ListCategories(userID)
 	if err != nil {
 		return ExportResult{}, err
 	}
@@ -28,7 +28,7 @@ func (s *Store) ExportJSON(userID int64) (ExportResult, error) {
 	if err != nil {
 		return ExportResult{}, err
 	}
-	rows, err := s.DB.Query(`SELECT id,task_id,event,note,seq,created_at FROM activity_log ORDER BY seq ASC, id ASC`)
+	rows, err := s.DB.Query(`SELECT activity_log.id,activity_log.task_id,activity_log.event,activity_log.note,activity_log.seq,activity_log.created_at FROM activity_log JOIN tasks ON tasks.id=activity_log.task_id WHERE tasks.user_id=? ORDER BY activity_log.seq ASC, activity_log.id ASC`, userID)
 	if err != nil {
 		return ExportResult{}, err
 	}
@@ -89,7 +89,8 @@ func (s *Store) ExportMarkdown(userID int64, monthStr string) (string, error) {
 	endStr := fmtTime(monthEnd.UTC())
 
 	query := func(where string, args ...any) ([]mdTask, error) {
-		rows, err := s.DB.Query(`SELECT tasks.id,tasks.title,COALESCE(categories.name,''),tasks.notes,COALESCE(tasks.completed_at,''),COALESCE(tasks.abandoned_reason,''),COALESCE(tasks.abandoned_at,''),COALESCE(tasks.due_at,''),tasks.updated_at FROM tasks LEFT JOIN categories ON categories.id=tasks.category_id WHERE `+where+` ORDER BY tasks.id ASC`, args...)
+		args = append([]any{userID, userID}, args...)
+		rows, err := s.DB.Query(`SELECT tasks.id,tasks.title,COALESCE(categories.name,''),tasks.notes,COALESCE(tasks.completed_at,''),COALESCE(tasks.abandoned_reason,''),COALESCE(tasks.abandoned_at,''),COALESCE(tasks.due_at,''),tasks.updated_at FROM tasks LEFT JOIN categories ON categories.id=tasks.category_id AND categories.user_id=? WHERE tasks.user_id=? AND `+where+` ORDER BY tasks.id ASC`, args...)
 		if err != nil {
 			return nil, err
 		}

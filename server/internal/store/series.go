@@ -2,7 +2,7 @@ package store
 
 import "database/sql"
 
-func (s *Store) StopSeries(id int64) (Task, error) {
+func (s *Store) StopSeries(userID, id int64) (Task, error) {
 	now := s.now()
 	nowStr := fmtTime(now)
 	tx, err := s.DB.Begin()
@@ -10,7 +10,7 @@ func (s *Store) StopSeries(id int64) (Task, error) {
 		return Task{}, err
 	}
 	defer tx.Rollback()
-	cur, err := getTaskTx(tx, id)
+	cur, err := getTaskTx(tx, userID, id)
 	if err != nil {
 		return Task{}, err
 	}
@@ -22,7 +22,7 @@ func (s *Store) StopSeries(id int64) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
-	if _, err := tx.Exec(`UPDATE tasks SET series_stopped_at=?,seq=?,updated_at=? WHERE id=?`, nowStr, seq, nowStr, id); err != nil {
+	if _, err := tx.Exec(`UPDATE tasks SET series_stopped_at=?,seq=?,updated_at=? WHERE id=? AND user_id=?`, nowStr, seq, nowStr, id, userID); err != nil {
 		return Task{}, err
 	}
 	if rootID != id {
@@ -30,11 +30,11 @@ func (s *Store) StopSeries(id int64) (Task, error) {
 		if err != nil {
 			return Task{}, err
 		}
-		if _, err := tx.Exec(`UPDATE tasks SET series_stopped_at=?,seq=?,updated_at=? WHERE id=?`, nowStr, seq2, nowStr, rootID); err != nil {
+		if _, err := tx.Exec(`UPDATE tasks SET series_stopped_at=?,seq=?,updated_at=? WHERE id=? AND user_id=?`, nowStr, seq2, nowStr, rootID, userID); err != nil {
 			return Task{}, err
 		}
 	}
-	t, err := getTaskTx(tx, id)
+	t, err := getTaskTx(tx, userID, id)
 	if err != nil {
 		return Task{}, err
 	}
@@ -46,7 +46,7 @@ func (s *Store) StopSeries(id int64) (Task, error) {
 	return t, nil
 }
 
-func (s *Store) ResumeSeries(id int64) (Task, error) {
+func (s *Store) ResumeSeries(userID, id int64) (Task, error) {
 	now := s.now()
 	nowStr := fmtTime(now)
 	tx, err := s.DB.Begin()
@@ -54,7 +54,7 @@ func (s *Store) ResumeSeries(id int64) (Task, error) {
 		return Task{}, err
 	}
 	defer tx.Rollback()
-	cur, err := getTaskTx(tx, id)
+	cur, err := getTaskTx(tx, userID, id)
 	if err != nil {
 		return Task{}, err
 	}
@@ -70,7 +70,7 @@ func (s *Store) ResumeSeries(id int64) (Task, error) {
 	if status == "skipped" {
 		status = "open"
 	}
-	if _, err := tx.Exec(`UPDATE tasks SET series_stopped_at=NULL,status=?,seq=?,updated_at=? WHERE id=?`, status, seq, nowStr, id); err != nil {
+	if _, err := tx.Exec(`UPDATE tasks SET series_stopped_at=NULL,status=?,seq=?,updated_at=? WHERE id=? AND user_id=?`, status, seq, nowStr, id, userID); err != nil {
 		return Task{}, err
 	}
 	if rootID != id {
@@ -79,18 +79,18 @@ func (s *Store) ResumeSeries(id int64) (Task, error) {
 			return Task{}, err
 		}
 		var rootStatus sql.NullString
-		if err := tx.QueryRow(`SELECT status FROM tasks WHERE id=?`, rootID).Scan(&rootStatus); err != nil {
+		if err := tx.QueryRow(`SELECT status FROM tasks WHERE id=? AND user_id=?`, rootID, userID).Scan(&rootStatus); err != nil {
 			return Task{}, err
 		}
 		rStatus := rootStatus.String
 		if rStatus == "skipped" {
 			rStatus = "open"
 		}
-		if _, err := tx.Exec(`UPDATE tasks SET series_stopped_at=NULL,status=?,seq=?,updated_at=? WHERE id=?`, rStatus, seq2, nowStr, rootID); err != nil {
+		if _, err := tx.Exec(`UPDATE tasks SET series_stopped_at=NULL,status=?,seq=?,updated_at=? WHERE id=? AND user_id=?`, rStatus, seq2, nowStr, rootID, userID); err != nil {
 			return Task{}, err
 		}
 	}
-	t, err := getTaskTx(tx, id)
+	t, err := getTaskTx(tx, userID, id)
 	if err != nil {
 		return Task{}, err
 	}

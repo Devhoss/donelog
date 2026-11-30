@@ -72,23 +72,17 @@ func (s *Store) pairedSettings() ([]Settings, error) {
 
 func (s *Store) RunDueReminders(sender Sender, now time.Time) (int, error) {
 	paired, err := s.pairedSettings()
-	if err != nil || len(paired) == 0 {
+	if err != nil {
 		return 0, err
 	}
-	sent := 0
+	byUser := make(map[int64]Settings, len(paired))
 	for _, st := range paired {
-		n, err := s.runDueRemindersFor(sender, now, st)
-		sent += n
-		if err != nil {
-			return sent, err
+		if st.UserID != nil {
+			byUser[*st.UserID] = st
 		}
 	}
-	return sent, nil
-}
-
-func (s *Store) runDueRemindersFor(sender Sender, now time.Time, st Settings) (int, error) {
 	nowStr := truncateToSecond(now.UTC()).Format(time.RFC3339)
-	rows, err := s.DB.Query(`SELECT id,title,due_at,due_time,remind_at,category_id FROM tasks WHERE reminder_enabled=1 AND remind_at IS NOT NULL AND remind_at <= ? AND status IN ('open','deferred') ORDER BY remind_at ASC`, nowStr)
+	rows, err := s.DB.Query(`SELECT id,title,due_at,due_time,remind_at,category_id,user_id FROM tasks WHERE reminder_enabled=1 AND remind_at IS NOT NULL AND remind_at <= ? AND status IN ('open','deferred') ORDER BY remind_at ASC`, nowStr)
 	if err != nil {
 		return 0, err
 	}
@@ -100,6 +94,7 @@ func (s *Store) runDueRemindersFor(sender Sender, now time.Time, st Settings) (i
 		dueTm  sql.NullString
 		remind sql.NullString
 		cat    sql.NullInt64
+		owner  int64
 	}
 	for rows.Next() {
 		var d struct {
@@ -109,8 +104,9 @@ func (s *Store) runDueRemindersFor(sender Sender, now time.Time, st Settings) (i
 			dueTm  sql.NullString
 			remind sql.NullString
 			cat    sql.NullInt64
+			owner  int64
 		}
-		if err := rows.Scan(&d.id, &d.title, &d.dueAt, &d.dueTm, &d.remind, &d.cat); err != nil {
+		if err := rows.Scan(&d.id, &d.title, &d.dueAt, &d.dueTm, &d.remind, &d.cat, &d.owner); err != nil {
 			return 0, err
 		}
 		due = append(due, d)
@@ -120,10 +116,14 @@ func (s *Store) runDueRemindersFor(sender Sender, now time.Time, st Settings) (i
 	}
 	sent := 0
 	for _, d := range due {
+		st, ok := byUser[d.owner]
+		if !ok || st.TgToken == nil {
+			continue
+		}
 		remindStr := d.remind.String
 		catName := ""
 		if d.cat.Valid {
-			if name, _, err := s.CategoryNameColor(&d.cat.Int64); err == nil {
+			if name, _, err := s.CategoryNameColor(d.owner, &d.cat.Int64); err == nil {
 				catName = name
 			}
 		}
@@ -137,15 +137,8 @@ func (s *Store) runDueRemindersFor(sender Sender, now time.Time, st Settings) (i
 				text += " " + d.dueTm.String
 			}
 		}
-		uid := int64(0)
-		if st.UserID != nil {
-			uid = *st.UserID
-		}
-		key := fmt.Sprintf("task:%d:%s:user:%d", d.id, remindStr, uid)
+		key := fmt.Sprintf("task:%d:%s:user:%d", d.id, remindStr, d.owner)
 		if s.isSent(key) {
-			continue
-		}
-		if st.TgToken == nil {
 			continue
 		}
 		if err := sendWithRetry(sender, *st.TgToken, st.TgChat, text); err != nil {
@@ -194,15 +187,15 @@ func (s *Store) RunDigest(sender Sender, now time.Time) (bool, error) {
 		if s.isSent(key) {
 			continue
 		}
-		dueToday, err := s.digestList(`due_at = ? AND status IN ('open','deferred') ORDER BY due_at ASC`, todayStr)
+		dueToday, err := s.digestList(userID, `due_at = ? AND status IN ('open','deferred') ORDER BY due_at ASC`, todayStr)
 		if err != nil {
 			return sentAny, err
 		}
-		overdue, err := s.digestList(`due_at < ? AND due_at IS NOT NULL AND status IN ('open','deferred') ORDER BY due_at ASC`, todayStr)
+		overdue, err := s.digestList(userID, `due_at < ? AND due_at IS NOT NULL AND status IN ('open','deferred') ORDER BY due_at ASC`, todayStr)
 		if err != nil {
 			return sentAny, err
 		}
-		flagged, err := s.digestList(`priority='flag' AND status IN ('open','deferred') AND due_at IS NOT NULL AND due_at <= ? ORDER BY due_at ASC`, todayStr)
+		flagged, err := s.digestList(userID, `priority='flag' AND status IN ('open','deferred') AND due_at IS NOT NULL AND due_at <= ? ORDER BY due_at ASC`, todayStr)
 		if err != nil {
 			return sentAny, err
 		}
@@ -235,8 +228,8 @@ func (s *Store) RunDigest(sender Sender, now time.Time) (bool, error) {
 	return sentAny, nil
 }
 
-func (s *Store) digestList(where string, arg any) ([]string, error) {
-	rows, err := s.DB.Query(`SELECT title,category_id,due_time FROM tasks WHERE `+where, arg)
+func (s *Store) digestList(userID int64, where string, arg any) ([]string, error) {
+	rows, err := s.DB.Query(`SELECT title,category_id,due_time FROM tasks WHERE user_id=? AND `+where, append([]any{userID}, arg)...)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +244,7 @@ func (s *Store) digestList(where string, arg any) ([]string, error) {
 		}
 		line := "• " + title
 		if catID.Valid {
-			if name, _, err := s.CategoryNameColor(&catID.Int64); err == nil && name != "" {
+			if name, _, err := s.CategoryNameColor(userID, &catID.Int64); err == nil && name != "" {
 				line += " · " + name
 			}
 		}

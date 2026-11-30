@@ -81,7 +81,7 @@ func seedCategories(sdb *sql.DB) error {
 		{"Health", "#FF375F", 5},
 	}
 	for _, c := range seed {
-		if _, err := sdb.Exec(`INSERT OR IGNORE INTO categories(name,color,sort_order,seq,created_at,updated_at) VALUES(?,?,?,?,datetime('now'),datetime('now'))`, c.name, c.color, c.order, 0); err != nil {
+		if _, err := sdb.Exec(`INSERT OR IGNORE INTO categories(user_id,name,color,sort_order,seq,created_at,updated_at) SELECT (SELECT MIN(id) FROM users),?,?,?,?,datetime('now'),datetime('now') WHERE EXISTS(SELECT 1 FROM users)`, c.name, c.color, c.order, 0); err != nil {
 			return err
 		}
 	}

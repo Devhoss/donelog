@@ -54,6 +54,9 @@ func (s *Store) CreateUser(email, username, passwordHash string) (User, error) {
 	if err := s.adoptSettingsTx(nil, id); err != nil {
 		return User{}, err
 	}
+	if err := s.ensureUserCategories(id); err != nil {
+		return User{}, err
+	}
 	return s.GetUserByID(id)
 }
 

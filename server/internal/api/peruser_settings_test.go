@@ -310,13 +310,17 @@ func TestSchedulerRemindersFanOut(t *testing.T) {
 	oldSleep := store.Sleep
 	store.Sleep = func(d time.Duration) {}
 	defer func() { store.Sleep = oldSleep }()
-	tr, _, err := st.CreateTask(store.CreateInput{Title: "Shared reminder"})
+	var ownerID int64
+	if err := st.DB.QueryRow(`SELECT id FROM users WHERE username='remind_a'`).Scan(&ownerID); err != nil {
+		t.Fatal(err)
+	}
+	tr, _, err := st.CreateTask(store.CreateInput{UserID: ownerID, Title: "Shared reminder"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	past := time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339)
 	en := true
-	if _, err := st.UpdateTask(tr.ID, store.UpdateInput{RemindAt: &past, ReminderEnabled: &en}); err != nil {
+	if _, err := st.UpdateTask(tr.ID, store.UpdateInput{UserID: ownerID, RemindAt: &past, ReminderEnabled: &en}); err != nil {
 		t.Fatal(err)
 	}
 	fake := &chatSender{}
@@ -324,13 +328,13 @@ func TestSchedulerRemindersFanOut(t *testing.T) {
 	if _, err := st.RunDueReminders(fake, now); err != nil {
 		t.Fatal(err)
 	}
-	if fake.byChat["chat-a"] != 1 || fake.byChat["chat-b"] != 1 {
-		t.Fatalf("reminder fan-out: %+v", fake.byChat)
+	if fake.byChat["chat-a"] != 1 || fake.byChat["chat-b"] != 0 {
+		t.Fatalf("reminder owner-only: %+v", fake.byChat)
 	}
 	if _, err := st.RunDueReminders(fake, now); err != nil {
 		t.Fatal(err)
 	}
-	if fake.byChat["chat-a"] != 1 || fake.byChat["chat-b"] != 1 {
+	if fake.byChat["chat-a"] != 1 || fake.byChat["chat-b"] != 0 {
 		t.Fatalf("reminder resent on second tick: %+v", fake.byChat)
 	}
 }

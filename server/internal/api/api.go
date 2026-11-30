@@ -386,12 +386,18 @@ type createReq struct {
 }
 
 func (a *API) createTask(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
 	var body createReq
 	if err := decodeBody(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
 	t, deduped, err := a.Store.CreateTask(store.CreateInput{
+		UserID: user.ID,
 		ClientOpID: body.ClientOpID, Title: body.Title, CategoryID: body.CategoryID, Notes: body.Notes,
 		Priority: body.Priority, DueAt: body.DueAt, DueTime: body.DueTime, Recurrence: body.Recurrence,
 		RemindAt: body.RemindAt, ReminderEnabled: body.ReminderEnabled,
@@ -412,11 +418,16 @@ func (a *API) createTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) listTasks(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
 	view := r.URL.Query().Get("view")
 	if view == "" {
 		view = "all"
 	}
-	tasks, err := a.Store.ListTasks(view)
+	tasks, err := a.Store.ListTasks(user.ID, view)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -429,12 +440,17 @@ func parseID(r *http.Request) (int64, error) {
 }
 
 func (a *API) getTask(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
 	id, err := parseID(r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
 		return
 	}
-	t, err := a.Store.GetTask(id)
+	t, err := a.Store.GetTask(user.ID, id)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -458,6 +474,11 @@ type updateReq struct {
 }
 
 func (a *API) updateTask(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
 	id, err := parseID(r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
@@ -469,6 +490,7 @@ func (a *API) updateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t, err := a.Store.UpdateTask(id, store.UpdateInput{
+		UserID: user.ID,
 		Title: body.Title, CategoryID: body.CategoryID, Notes: body.Notes, Priority: body.Priority,
 		DueAt: body.DueAt, DueTime: body.DueTime, Recurrence: body.Recurrence, RecurrenceAnchor: body.RecurrenceAnchor,
 		RecurrenceEndDate: body.RecurrenceEndDate, DeferredUntil: body.DeferredUntil,
@@ -483,6 +505,11 @@ func (a *API) updateTask(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) transition(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		user, ok := userFromRequest(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
 		id, err := parseID(r)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
@@ -494,7 +521,7 @@ func (a *API) transition(action string) http.HandlerFunc {
 			ClientOpID    string `json:"client_op_id"`
 		}
 		_ = decodeBody(r, &body)
-		t, err := a.Store.Transition(id, store.TransitionInput{Action: action, Reason: body.Reason, DeferredUntil: body.DeferredUntil, ClientOpID: body.ClientOpID})
+		t, err := a.Store.Transition(id, store.TransitionInput{UserID: user.ID, Action: action, Reason: body.Reason, DeferredUntil: body.DeferredUntil, ClientOpID: body.ClientOpID})
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -504,7 +531,12 @@ func (a *API) transition(action string) http.HandlerFunc {
 }
 
 func (a *API) listCategories(w http.ResponseWriter, r *http.Request) {
-	cats, err := a.Store.ListCategories()
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	cats, err := a.Store.ListCategories(user.ID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -513,6 +545,11 @@ func (a *API) listCategories(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) changes(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
 	sinceStr := r.URL.Query().Get("since")
 	var since int64
 	if sinceStr != "" {
@@ -523,7 +560,7 @@ func (a *API) changes(w http.ResponseWriter, r *http.Request) {
 		}
 		since = v
 	}
-	res, err := a.Store.Changes(since)
+	res, err := a.Store.Changes(user.ID, since)
 	if err != nil {
 		writeErr(w, err)
 		return

@@ -218,7 +218,7 @@ func TestCategoryArchiveKeepsHistorical(t *testing.T) {
 	if !found {
 		t.Fatal("archived category missing from list")
 	}
-	name, color, err := env.store.CategoryNameColor(&catID)
+	name, color, err := env.store.CategoryNameColor(1, &catID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +551,7 @@ func (f *fakeSender) SendMessage(token, chatID, text string) error {
 	return nil
 }
 
-func connectForScheduler(t *testing.T, st *store.Store) {
+func connectForScheduler(t *testing.T, st *store.Store) int64 {
 	t.Helper()
 	u, err := st.CreateUser("sched@example.com", "scheduser", "hash")
 	if err != nil {
@@ -560,6 +560,7 @@ func connectForScheduler(t *testing.T, st *store.Store) {
 	if _, err := st.DB.Exec(`UPDATE user_settings SET tg_token='tok',tg_chat='123',tg_connected=1 WHERE user_id=?`, u.ID); err != nil {
 		t.Fatal(err)
 	}
+	return u.ID
 }
 
 func TestSchedulerReminderExactlyOnce(t *testing.T) {
@@ -570,17 +571,17 @@ func TestSchedulerReminderExactlyOnce(t *testing.T) {
 	}
 	defer sdb.Close()
 	st := &store.Store{DB: sdb}
-	connectForScheduler(t, st)
+	schedID := connectForScheduler(t, st)
 	oldSleep := store.Sleep
 	store.Sleep = func(d time.Duration) {}
 	defer func() { store.Sleep = oldSleep }()
-	tr, _, err := st.CreateTask(store.CreateInput{Title: "Due reminder"})
+	tr, _, err := st.CreateTask(store.CreateInput{UserID: schedID, Title: "Due reminder"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	past := time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339)
 	en := true
-	if _, err := st.UpdateTask(tr.ID, store.UpdateInput{RemindAt: &past, ReminderEnabled: &en}); err != nil {
+	if _, err := st.UpdateTask(tr.ID, store.UpdateInput{UserID: schedID, RemindAt: &past, ReminderEnabled: &en}); err != nil {
 		t.Fatal(err)
 	}
 	fake := &fakeSender{}

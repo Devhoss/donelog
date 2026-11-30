@@ -15,7 +15,7 @@ func IsHexColor(v string) bool { return hexColorRe.MatchString(v) }
 func scanCategory(row interface{ Scan(dest ...any) error }) (Category, error) {
 	var c Category
 	var archived int
-	err := row.Scan(&c.ID, &c.Name, &c.Color, &c.SortOrder, &archived, &c.Seq, &c.CreatedAt, &c.UpdatedAt)
+	err := row.Scan(&c.ID, &c.UserID, &c.Name, &c.Color, &c.SortOrder, &archived, &c.Seq, &c.CreatedAt, &c.UpdatedAt)
 	if err != nil {
 		return c, err
 	}
@@ -23,8 +23,31 @@ func scanCategory(row interface{ Scan(dest ...any) error }) (Category, error) {
 	return c, nil
 }
 
-func getCategoryTx(tx *sql.Tx, id int64) (Category, error) {
-	row := tx.QueryRow(`SELECT id,name,color,sort_order,archived,seq,created_at,updated_at FROM categories WHERE id=?`, id)
+const categoryColumns = `id,user_id,name,color,sort_order,archived,seq,created_at,updated_at`
+
+var seedCategories = []struct {
+	name  string
+	color string
+	order int
+}{
+	{"Work", "#0A84FF", 1},
+	{"Money", "#30D158", 2},
+	{"Personal", "#FF9F0A", 3},
+	{"Admin", "#BF5AF2", 4},
+	{"Health", "#FF375F", 5},
+}
+
+func (s *Store) ensureUserCategories(userID int64) error {
+	for _, c := range seedCategories {
+		if _, err := s.DB.Exec(`INSERT OR IGNORE INTO categories(user_id,name,color,sort_order,archived,seq,created_at,updated_at) VALUES(?,?,?, ?,0,0,datetime('now'),datetime('now'))`, userID, c.name, c.color, c.order); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func getCategoryTx(tx *sql.Tx, userID, id int64) (Category, error) {
+	row := tx.QueryRow(`SELECT `+categoryColumns+` FROM categories WHERE id=? AND user_id=?`, id, userID)
 	c, err := scanCategory(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
@@ -32,8 +55,8 @@ func getCategoryTx(tx *sql.Tx, id int64) (Category, error) {
 	return c, err
 }
 
-func (s *Store) GetCategory(id int64) (Category, error) {
-	row := s.DB.QueryRow(`SELECT id,name,color,sort_order,archived,seq,created_at,updated_at FROM categories WHERE id=?`, id)
+func (s *Store) GetCategory(userID, id int64) (Category, error) {
+	row := s.DB.QueryRow(`SELECT `+categoryColumns+` FROM categories WHERE id=? AND user_id=?`, id, userID)
 	c, err := scanCategory(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return c, ErrNotFound
@@ -41,13 +64,16 @@ func (s *Store) GetCategory(id int64) (Category, error) {
 	return c, err
 }
 
-func (s *Store) CreateCategory(name, color string) (Category, error) {
+func (s *Store) CreateCategory(userID int64, name, color string) (Category, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Category{}, fmt.Errorf("%w: name required", ErrBadRequest)
 	}
 	if !IsHexColor(color) {
 		return Category{}, fmt.Errorf("%w: invalid color", ErrBadRequest)
+	}
+	if err := s.ensureUserCategories(userID); err != nil {
+		return Category{}, err
 	}
 	now := s.now()
 	nowStr := fmtTime(now)
@@ -57,24 +83,24 @@ func (s *Store) CreateCategory(name, color string) (Category, error) {
 	}
 	defer tx.Rollback()
 	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM categories WHERE name=?`, name).Scan(&n); err != nil {
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM categories WHERE name=? AND user_id=?`, name, userID).Scan(&n); err != nil {
 		return Category{}, err
 	}
 	if n > 0 {
 		return Category{}, fmt.Errorf("%w: name already exists", ErrBadRequest)
 	}
 	var maxOrder int
-	_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order),0) FROM categories`).Scan(&maxOrder)
+	_ = tx.QueryRow(`SELECT COALESCE(MAX(sort_order),0) FROM categories WHERE user_id=?`, userID).Scan(&maxOrder)
 	seq, err := nextSeq(tx)
 	if err != nil {
 		return Category{}, err
 	}
-	res, err := tx.Exec(`INSERT INTO categories(name,color,sort_order,archived,seq,created_at,updated_at) VALUES(?,?,?,0,?,?,?)`, name, color, maxOrder+1, seq, nowStr, nowStr)
+	res, err := tx.Exec(`INSERT INTO categories(user_id,name,color,sort_order,archived,seq,created_at,updated_at) VALUES(?,?,?, ?,0,?,?,?)`, userID, name, color, maxOrder+1, seq, nowStr, nowStr)
 	if err != nil {
 		return Category{}, err
 	}
 	id, _ := res.LastInsertId()
-	c, err := getCategoryTx(tx, id)
+	c, err := getCategoryTx(tx, userID, id)
 	if err != nil {
 		return Category{}, err
 	}
@@ -85,7 +111,7 @@ func (s *Store) CreateCategory(name, color string) (Category, error) {
 	return c, nil
 }
 
-func (s *Store) UpdateCategory(id int64, name, color *string) (Category, error) {
+func (s *Store) UpdateCategory(userID, id int64, name, color *string) (Category, error) {
 	if name != nil {
 		if strings.TrimSpace(*name) == "" {
 			return Category{}, fmt.Errorf("%w: name required", ErrBadRequest)
@@ -101,14 +127,14 @@ func (s *Store) UpdateCategory(id int64, name, color *string) (Category, error) 
 		return Category{}, err
 	}
 	defer tx.Rollback()
-	cur, err := getCategoryTx(tx, id)
+	cur, err := getCategoryTx(tx, userID, id)
 	if err != nil {
 		return Category{}, err
 	}
 	if name != nil {
 		nName := strings.TrimSpace(*name)
 		var n int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM categories WHERE name=? AND id != ?`, nName, id).Scan(&n); err != nil {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM categories WHERE name=? AND user_id=? AND id != ?`, nName, userID, id).Scan(&n); err != nil {
 			return Category{}, err
 		}
 		if n > 0 {
@@ -123,10 +149,10 @@ func (s *Store) UpdateCategory(id int64, name, color *string) (Category, error) 
 	if err != nil {
 		return Category{}, err
 	}
-	if _, err := tx.Exec(`UPDATE categories SET name=?,color=?,seq=?,updated_at=? WHERE id=?`, cur.Name, cur.Color, seq, nowStr, id); err != nil {
+	if _, err := tx.Exec(`UPDATE categories SET name=?,color=?,seq=?,updated_at=? WHERE id=? AND user_id=?`, cur.Name, cur.Color, seq, nowStr, id, userID); err != nil {
 		return Category{}, err
 	}
-	c, err := getCategoryTx(tx, id)
+	c, err := getCategoryTx(tx, userID, id)
 	if err != nil {
 		return Category{}, err
 	}
@@ -137,7 +163,7 @@ func (s *Store) UpdateCategory(id int64, name, color *string) (Category, error) 
 	return c, nil
 }
 
-func (s *Store) setArchived(id int64, archived bool) (Category, error) {
+func (s *Store) setArchived(userID, id int64, archived bool) (Category, error) {
 	now := s.now()
 	nowStr := fmtTime(now)
 	tx, err := s.DB.Begin()
@@ -145,7 +171,7 @@ func (s *Store) setArchived(id int64, archived bool) (Category, error) {
 		return Category{}, err
 	}
 	defer tx.Rollback()
-	cur, err := getCategoryTx(tx, id)
+	cur, err := getCategoryTx(tx, userID, id)
 	if err != nil {
 		return Category{}, err
 	}
@@ -160,10 +186,10 @@ func (s *Store) setArchived(id int64, archived bool) (Category, error) {
 	if archived {
 		archInt = 1
 	}
-	if _, err := tx.Exec(`UPDATE categories SET archived=?,seq=?,updated_at=? WHERE id=?`, archInt, seq, nowStr, id); err != nil {
+	if _, err := tx.Exec(`UPDATE categories SET archived=?,seq=?,updated_at=? WHERE id=? AND user_id=?`, archInt, seq, nowStr, id, userID); err != nil {
 		return Category{}, err
 	}
-	c, err := getCategoryTx(tx, id)
+	c, err := getCategoryTx(tx, userID, id)
 	if err != nil {
 		return Category{}, err
 	}
@@ -174,14 +200,14 @@ func (s *Store) setArchived(id int64, archived bool) (Category, error) {
 	return c, nil
 }
 
-func (s *Store) ArchiveCategory(id int64) (Category, error) { return s.setArchived(id, true) }
-func (s *Store) RestoreCategory(id int64) (Category, error) { return s.setArchived(id, false) }
+func (s *Store) ArchiveCategory(userID, id int64) (Category, error) { return s.setArchived(userID, id, true) }
+func (s *Store) RestoreCategory(userID, id int64) (Category, error) { return s.setArchived(userID, id, false) }
 
-func (s *Store) CategoryNameColor(id *int64) (string, string, error) {
+func (s *Store) CategoryNameColor(userID int64, id *int64) (string, string, error) {
 	if id == nil {
 		return "", "", nil
 	}
-	c, err := s.GetCategory(*id)
+	c, err := s.GetCategory(userID, *id)
 	if err != nil {
 		return "", "", err
 	}
