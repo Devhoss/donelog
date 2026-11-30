@@ -3,10 +3,10 @@ package store
 import (
 	"database/sql"
 	"errors"
-	"sync"
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -33,31 +33,32 @@ func fmtTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 func todayCairo() string { return NowCairo().Format("2006-01-02") }
 
 type Task struct {
-	ID                int64   `json:"id"`
-	UserID            int64   `json:"user_id,omitempty"`
-	ClientOpID        *string `json:"client_op_id,omitempty"`
-	Title             string  `json:"title"`
-	CategoryID        *int64  `json:"category_id,omitempty"`
-	Status            string  `json:"status"`
-	Notes             string  `json:"notes,omitempty"`
-	Priority          string  `json:"priority"`
-	DueAt             *string `json:"due_at,omitempty"`
-	DueTime           *string `json:"due_time,omitempty"`
-	CompletedAt       *string `json:"completed_at,omitempty"`
-	AbandonedAt       *string `json:"abandoned_at,omitempty"`
-	AbandonedReason   *string `json:"abandoned_reason,omitempty"`
-	DeferredUntil     *string `json:"deferred_until,omitempty"`
-	Recurrence        string  `json:"recurrence"`
-	RecurrenceAnchor  *string `json:"recurrence_anchor,omitempty"`
-	RecurrenceEndDate *string `json:"recurrence_end_date,omitempty"`
-	SeriesStoppedAt   *string `json:"series_stopped_at,omitempty"`
-	InstanceOfID      *int64  `json:"instance_of_id,omitempty"`
-	InstanceDate      *string `json:"instance_date,omitempty"`
-	RemindAt          *string `json:"remind_at,omitempty"`
-	ReminderEnabled   bool    `json:"reminder_enabled"`
-	Seq               int64   `json:"seq"`
-	CreatedAt         string  `json:"created_at"`
-	UpdatedAt         string  `json:"updated_at"`
+	ID                 int64   `json:"id"`
+	UserID             int64   `json:"user_id,omitempty"`
+	ClientOpID         *string `json:"client_op_id,omitempty"`
+	Title              string  `json:"title"`
+	CategoryID         *int64  `json:"category_id,omitempty"`
+	Status             string  `json:"status"`
+	Notes              string  `json:"notes,omitempty"`
+	Priority           string  `json:"priority"`
+	DueAt              *string `json:"due_at,omitempty"`
+	DueTime            *string `json:"due_time,omitempty"`
+	CompletedAt        *string `json:"completed_at,omitempty"`
+	AbandonedAt        *string `json:"abandoned_at,omitempty"`
+	AbandonedReason    *string `json:"abandoned_reason,omitempty"`
+	DeferredUntil      *string `json:"deferred_until,omitempty"`
+	Recurrence         string  `json:"recurrence"`
+	RecurrenceAnchor   *string `json:"recurrence_anchor,omitempty"`
+	RecurrenceEndDate  *string `json:"recurrence_end_date,omitempty"`
+	SeriesStoppedAt    *string `json:"series_stopped_at,omitempty"`
+	InstanceOfID       *int64  `json:"instance_of_id,omitempty"`
+	InstanceDate       *string `json:"instance_date,omitempty"`
+	RemindAt           *string `json:"remind_at,omitempty"`
+	ReminderEnabled    bool    `json:"reminder_enabled"`
+	ReminderOffsetDays int     `json:"reminder_offset_days"`
+	Seq                int64   `json:"seq"`
+	CreatedAt          string  `json:"created_at"`
+	UpdatedAt          string  `json:"updated_at"`
 }
 
 type Category struct {
@@ -90,38 +91,40 @@ type ChangesResult struct {
 }
 
 type CreateInput struct {
-	UserID          int64
-	ClientOpID      string
-	Title      string
-	CategoryID *int64
-	Notes      string
-	Priority   string
-	DueAt      *string
-	DueTime    *string
-	Recurrence string
-	RemindAt   *string
-	ReminderEnabled *bool
+	UserID             int64
+	ClientOpID         string
+	Title              string
+	CategoryID         *int64
+	Notes              string
+	Priority           string
+	DueAt              *string
+	DueTime            *string
+	Recurrence         string
+	RemindAt           *string
+	ReminderEnabled    *bool
+	ReminderOffsetDays *int
 }
 
 type UpdateInput struct {
-	UserID            int64
-	Title             *string
-	CategoryID        *int64
-	Notes             *string
-	Priority          *string
-	DueAt             *string
-	DueTime           *string
-	Recurrence        *string
-	RecurrenceAnchor  *string
-	RecurrenceEndDate *string
-	DeferredUntil     *string
-	RemindAt          *string
-	ReminderEnabled   *bool
+	UserID             int64
+	Title              *string
+	CategoryID         *int64
+	Notes              *string
+	Priority           *string
+	DueAt              *string
+	DueTime            *string
+	Recurrence         *string
+	RecurrenceAnchor   *string
+	RecurrenceEndDate  *string
+	DeferredUntil      *string
+	RemindAt           *string
+	ReminderEnabled    *bool
+	ReminderOffsetDays *int
 }
 
 type TransitionInput struct {
-	UserID          int64
-	Action          string
+	UserID        int64
+	Action        string
 	Reason        string
 	DeferredUntil string
 	ClientOpID    string
@@ -167,7 +170,7 @@ func scanTask(row interface {
 	var clientOpID, dueAt, dueTime, completedAt, abandonedAt, abandonedReason, deferredUntil, recAnchor, recEnd, seriesStopped, instanceDate, remindAt sql.NullString
 	var categoryID, instanceOfID sql.NullInt64
 	var reminderEnabled int
-	err := row.Scan(&t.ID, &t.UserID, &clientOpID, &t.Title, &categoryID, &t.Status, &t.Notes, &t.Priority, &dueAt, &dueTime, &completedAt, &abandonedAt, &abandonedReason, &deferredUntil, &t.Recurrence, &recAnchor, &recEnd, &seriesStopped, &instanceOfID, &instanceDate, &remindAt, &reminderEnabled, &t.Seq, &t.CreatedAt, &t.UpdatedAt)
+	err := row.Scan(&t.ID, &t.UserID, &clientOpID, &t.Title, &categoryID, &t.Status, &t.Notes, &t.Priority, &dueAt, &dueTime, &completedAt, &abandonedAt, &abandonedReason, &deferredUntil, &t.Recurrence, &recAnchor, &recEnd, &seriesStopped, &instanceOfID, &instanceDate, &remindAt, &reminderEnabled, &t.ReminderOffsetDays, &t.Seq, &t.CreatedAt, &t.UpdatedAt)
 	if err != nil {
 		return t, err
 	}
@@ -205,7 +208,7 @@ func nullIntPtr(n sql.NullInt64) *int64 {
 	return &v
 }
 
-const taskColumns = `id,user_id,client_op_id,title,category_id,status,notes,priority,due_at,due_time,completed_at,abandoned_at,abandoned_reason,deferred_until,recurrence,recurrence_anchor,recurrence_end_date,series_stopped_at,instance_of_id,instance_date,remind_at,reminder_enabled,seq,created_at,updated_at`
+const taskColumns = `id,user_id,client_op_id,title,category_id,status,notes,priority,due_at,due_time,completed_at,abandoned_at,abandoned_reason,deferred_until,recurrence,recurrence_anchor,recurrence_end_date,series_stopped_at,instance_of_id,instance_date,remind_at,reminder_enabled,reminder_offset_days,seq,created_at,updated_at`
 
 func getTaskTx(tx *sql.Tx, userID, id int64) (Task, error) {
 	row := tx.QueryRow(`SELECT `+taskColumns+` FROM tasks WHERE id=? AND user_id=?`, id, userID)
@@ -316,12 +319,17 @@ func (s *Store) CreateTask(in CreateInput) (Task, bool, error) {
 		return Task{}, false, err
 	}
 	remindAt := in.RemindAt
+	offsetDays := 0
+	if in.ReminderOffsetDays != nil {
+		offsetDays = *in.ReminderOffsetDays
+	}
 	reminderInt := 0
 	if in.ReminderEnabled != nil && *in.ReminderEnabled {
 		reminderInt = 1
 		if remindAt == nil && in.DueAt != nil && *in.DueAt != "" {
 			day, err := time.ParseInLocation("2006-01-02", *in.DueAt, s.Location())
 			if err == nil {
+				day = day.AddDate(0, 0, -offsetDays)
 				tm := "09:00"
 				if in.DueTime != nil && *in.DueTime != "" {
 					tm = *in.DueTime
@@ -336,8 +344,8 @@ func (s *Store) CreateTask(in CreateInput) (Task, bool, error) {
 			}
 		}
 	}
-	res, err := tx.Exec(`INSERT INTO tasks(user_id,client_op_id,title,category_id,status,notes,priority,due_at,due_time,recurrence,instance_date,remind_at,reminder_enabled,seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		in.UserID, nullStr(in.ClientOpID), title, in.CategoryID, "open", in.Notes, priority, in.DueAt, in.DueTime, recurrence, instanceDate, remindAt, reminderInt, seq, nowStr, nowStr)
+	res, err := tx.Exec(`INSERT INTO tasks(user_id,client_op_id,title,category_id,status,notes,priority,due_at,due_time,recurrence,instance_date,remind_at,reminder_enabled,reminder_offset_days,seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		in.UserID, nullStr(in.ClientOpID), title, in.CategoryID, "open", in.Notes, priority, in.DueAt, in.DueTime, recurrence, instanceDate, remindAt, reminderInt, offsetDays, seq, nowStr, nowStr)
 	if err != nil {
 		return Task{}, false, err
 	}
@@ -528,9 +536,14 @@ func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
 	if in.ReminderEnabled != nil {
 		cur.ReminderEnabled = *in.ReminderEnabled
 	}
+	if in.ReminderOffsetDays != nil {
+		cur.ReminderOffsetDays = *in.ReminderOffsetDays
+		cur.RemindAt = nil
+	}
 	if cur.ReminderEnabled && cur.RemindAt == nil && cur.DueAt != nil && *cur.DueAt != "" {
 		day, err := time.ParseInLocation("2006-01-02", *cur.DueAt, s.Location())
 		if err == nil {
+			day = day.AddDate(0, 0, -cur.ReminderOffsetDays)
 			tm := "09:00"
 			if cur.DueTime != nil && *cur.DueTime != "" {
 				tm = *cur.DueTime
@@ -552,8 +565,8 @@ func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
 	if cur.ReminderEnabled {
 		reminderInt = 1
 	}
-	_, err = tx.Exec(`UPDATE tasks SET title=?,category_id=?,notes=?,priority=?,due_at=?,due_time=?,recurrence=?,recurrence_anchor=?,recurrence_end_date=?,deferred_until=?,remind_at=?,reminder_enabled=?,seq=?,updated_at=? WHERE id=? AND user_id=?`,
-		cur.Title, cur.CategoryID, cur.Notes, cur.Priority, cur.DueAt, cur.DueTime, cur.Recurrence, cur.RecurrenceAnchor, cur.RecurrenceEndDate, cur.DeferredUntil, cur.RemindAt, reminderInt, seq, nowStr, id, in.UserID)
+	_, err = tx.Exec(`UPDATE tasks SET title=?,category_id=?,notes=?,priority=?,due_at=?,due_time=?,recurrence=?,recurrence_anchor=?,recurrence_end_date=?,deferred_until=?,remind_at=?,reminder_enabled=?,reminder_offset_days=?,seq=?,updated_at=? WHERE id=? AND user_id=?`,
+		cur.Title, cur.CategoryID, cur.Notes, cur.Priority, cur.DueAt, cur.DueTime, cur.Recurrence, cur.RecurrenceAnchor, cur.RecurrenceEndDate, cur.DeferredUntil, cur.RemindAt, reminderInt, cur.ReminderOffsetDays, seq, nowStr, id, in.UserID)
 	if err != nil {
 		return Task{}, err
 	}
@@ -636,8 +649,27 @@ func (s *Store) spawnNext(tx *sql.Tx, cur Task, now time.Time, nowStr string) (i
 	if err != nil {
 		return 0, err
 	}
-	res, err := tx.Exec(`INSERT INTO tasks(user_id,title,category_id,status,notes,priority,due_at,due_time,recurrence,recurrence_anchor,recurrence_end_date,instance_of_id,instance_date,seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		cur.UserID, cur.Title, cur.CategoryID, "open", cur.Notes, cur.Priority, nextStr, cur.DueTime, cur.Recurrence, cur.RecurrenceAnchor, cur.RecurrenceEndDate, rootID, nextStr, seq, nowStr, nowStr)
+	spawnRemind := cur.RemindAt
+	spawnReminder := 0
+	if cur.ReminderEnabled {
+		spawnReminder = 1
+		if day, derr := time.ParseInLocation("2006-01-02", nextStr, s.Location()); derr == nil {
+			day = day.AddDate(0, 0, -cur.ReminderOffsetDays)
+			tm := "09:00"
+			if cur.DueTime != nil && *cur.DueTime != "" {
+				tm = *cur.DueTime
+			}
+			parts := strings.Split(tm, ":")
+			if len(parts) == 2 {
+				h, _ := strconv.Atoi(parts[0])
+				mm, _ := strconv.Atoi(parts[1])
+				v := time.Date(day.Year(), day.Month(), day.Day(), h, mm, 0, 0, s.Location()).UTC().Format(time.RFC3339)
+				spawnRemind = &v
+			}
+		}
+	}
+	res, err := tx.Exec(`INSERT INTO tasks(user_id,title,category_id,status,notes,priority,due_at,due_time,recurrence,recurrence_anchor,recurrence_end_date,instance_of_id,instance_date,remind_at,reminder_enabled,reminder_offset_days,seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		cur.UserID, cur.Title, cur.CategoryID, "open", cur.Notes, cur.Priority, nextStr, cur.DueTime, cur.Recurrence, cur.RecurrenceAnchor, cur.RecurrenceEndDate, rootID, nextStr, spawnRemind, spawnReminder, cur.ReminderOffsetDays, seq, nowStr, nowStr)
 	if err != nil {
 		return 0, err
 	}

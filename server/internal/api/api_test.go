@@ -209,6 +209,47 @@ func TestCreateKeepsReminder(t *testing.T) {
 	}
 }
 
+func TestRemindOffsetDefaults(t *testing.T) {
+	env := setup(t)
+	off := 1
+	resp, err := env.do("POST", "/api/tasks", map[string]any{
+		"title": "Mom allowance", "reminder_enabled": true, "reminder_offset_days": 1,
+		"due_at": "2026-11-23", "due_time": "09:00", "recurrence": "monthly",
+	}, "")
+	_ = off
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := decodeTask(t, resp)
+	if tr.Task.RemindAt == nil {
+		t.Fatal("remind_at not computed from offset")
+	}
+	if got := *tr.Task.RemindAt; got[:10] != "2026-11-22" {
+		t.Fatalf("remind_at day = %s, want 2026-11-22", got)
+	}
+	cresp, err := env.do("POST", "/api/tasks/1/complete", map[string]any{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cresp.Body.Close()
+	list, err := env.store.ListTasks(1, "open")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, x := range list {
+		if x.Title == "Mom allowance" && x.RemindAt != nil {
+			found = true
+			if got := *x.RemindAt; got[:10] != "2026-12-22" {
+				t.Fatalf("spawned remind_at = %s, want 2026-12-22", got)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("spawned instance missing offset remind_at")
+	}
+}
+
 func TestCreateRemindDefaultsToDueTime(t *testing.T) {
 	env := setup(t)
 	resp, err := env.do("POST", "/api/tasks", map[string]any{

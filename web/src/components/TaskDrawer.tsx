@@ -82,6 +82,7 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
   const [flagged, setFlagged] = useState(task.priority === 'flag');
   const [remindOn, setRemindOn] = useState(task.reminder_enabled);
   const [remindAt, setRemindAt] = useState(toLocalInput(task.remind_at));
+  const [remindOffset, setRemindOffset] = useState(task.reminder_offset_days ?? 0);
   const [notes, setNotes] = useState(task.notes ?? '');
   const [showDefer, setShowDefer] = useState(false);
   const [customDefer, setCustomDefer] = useState('');
@@ -101,6 +102,7 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
     setFlagged(task.priority === 'flag');
     setRemindOn(task.reminder_enabled);
     setRemindAt(toLocalInput(task.remind_at));
+    setRemindOffset(task.reminder_offset_days ?? 0);
     setNotes(task.notes ?? '');
   }, [task.id, task.updated_at]);
 
@@ -235,6 +237,16 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
       )}
       {remindOn && (
         <div style={{ marginBottom: 12 }}>
+          <div className="field">
+            <label htmlFor="f-offset">Remind me</label>
+            <select id="f-offset" value={remindOffset} onChange={(e) => { const v = Number(e.target.value); setRemindOffset(v); void save({ reminder_offset_days: v }); }}>
+              <option value={0}>Same day (at due time, else 09:00)</option>
+              <option value={1}>1 day before</option>
+              <option value={2}>2 days before</option>
+              <option value={3}>3 days before</option>
+              <option value={7}>1 week before</option>
+            </select>
+          </div>
           <div className="field">
             <label htmlFor="f-remindat">remind_at · {timezone}</label>
             <input id="f-remindat" type="datetime-local" value={remindAt} onChange={(e) => { setRemindAt(e.target.value); void save({ remind_at: e.target.value ? new Date(e.target.value).toISOString() : '' }); }} />

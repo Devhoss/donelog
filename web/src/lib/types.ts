@@ -28,6 +28,7 @@ export interface Task {
   instance_date?: string;
   remind_at?: string;
   reminder_enabled: boolean;
+  reminder_offset_days?: number;
   seq: number;
   created_at: string;
   updated_at: string;

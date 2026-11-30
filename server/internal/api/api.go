@@ -373,16 +373,17 @@ func (a *API) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 type createReq struct {
-	ClientOpID      string  `json:"client_op_id"`
-	Title           string  `json:"title"`
-	CategoryID      *int64  `json:"category_id"`
-	Notes           string  `json:"notes"`
-	Priority        string  `json:"priority"`
-	DueAt           *string `json:"due_at"`
-	DueTime         *string `json:"due_time"`
-	Recurrence      string  `json:"recurrence"`
-	RemindAt        *string `json:"remind_at"`
-	ReminderEnabled *bool   `json:"reminder_enabled"`
+	ClientOpID         string  `json:"client_op_id"`
+	Title              string  `json:"title"`
+	CategoryID         *int64  `json:"category_id"`
+	Notes              string  `json:"notes"`
+	Priority           string  `json:"priority"`
+	DueAt              *string `json:"due_at"`
+	DueTime            *string `json:"due_time"`
+	Recurrence         string  `json:"recurrence"`
+	RemindAt           *string `json:"remind_at"`
+	ReminderEnabled    *bool   `json:"reminder_enabled"`
+	ReminderOffsetDays *int    `json:"reminder_offset_days"`
 }
 
 func (a *API) createTask(w http.ResponseWriter, r *http.Request) {
@@ -397,10 +398,10 @@ func (a *API) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t, deduped, err := a.Store.CreateTask(store.CreateInput{
-		UserID: user.ID,
+		UserID:     user.ID,
 		ClientOpID: body.ClientOpID, Title: body.Title, CategoryID: body.CategoryID, Notes: body.Notes,
 		Priority: body.Priority, DueAt: body.DueAt, DueTime: body.DueTime, Recurrence: body.Recurrence,
-		RemindAt: body.RemindAt, ReminderEnabled: body.ReminderEnabled,
+		RemindAt: body.RemindAt, ReminderEnabled: body.ReminderEnabled, ReminderOffsetDays: body.ReminderOffsetDays,
 	})
 	if err != nil {
 		if deduped && errors.Is(err, store.ErrConflict) {
@@ -459,18 +460,19 @@ func (a *API) getTask(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateReq struct {
-	Title             *string `json:"title"`
-	CategoryID        *int64  `json:"category_id"`
-	Notes             *string `json:"notes"`
-	Priority          *string `json:"priority"`
-	DueAt             *string `json:"due_at"`
-	DueTime           *string `json:"due_time"`
-	Recurrence        *string `json:"recurrence"`
-	RecurrenceAnchor  *string `json:"recurrence_anchor"`
-	RecurrenceEndDate *string `json:"recurrence_end_date"`
-	DeferredUntil     *string `json:"deferred_until"`
-	RemindAt          *string `json:"remind_at"`
-	ReminderEnabled   *bool   `json:"reminder_enabled"`
+	Title              *string `json:"title"`
+	CategoryID         *int64  `json:"category_id"`
+	Notes              *string `json:"notes"`
+	Priority           *string `json:"priority"`
+	DueAt              *string `json:"due_at"`
+	DueTime            *string `json:"due_time"`
+	Recurrence         *string `json:"recurrence"`
+	RecurrenceAnchor   *string `json:"recurrence_anchor"`
+	RecurrenceEndDate  *string `json:"recurrence_end_date"`
+	DeferredUntil      *string `json:"deferred_until"`
+	RemindAt           *string `json:"remind_at"`
+	ReminderEnabled    *bool   `json:"reminder_enabled"`
+	ReminderOffsetDays *int    `json:"reminder_offset_days"`
 }
 
 func (a *API) updateTask(w http.ResponseWriter, r *http.Request) {
@@ -491,10 +493,10 @@ func (a *API) updateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := a.Store.UpdateTask(id, store.UpdateInput{
 		UserID: user.ID,
-		Title: body.Title, CategoryID: body.CategoryID, Notes: body.Notes, Priority: body.Priority,
+		Title:  body.Title, CategoryID: body.CategoryID, Notes: body.Notes, Priority: body.Priority,
 		DueAt: body.DueAt, DueTime: body.DueTime, Recurrence: body.Recurrence, RecurrenceAnchor: body.RecurrenceAnchor,
 		RecurrenceEndDate: body.RecurrenceEndDate, DeferredUntil: body.DeferredUntil,
-		RemindAt: body.RemindAt, ReminderEnabled: body.ReminderEnabled,
+		RemindAt: body.RemindAt, ReminderEnabled: body.ReminderEnabled, ReminderOffsetDays: body.ReminderOffsetDays,
 	})
 	if err != nil {
 		writeErr(w, err)
