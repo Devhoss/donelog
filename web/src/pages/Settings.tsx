@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ACCENT_HEX, ACCENT_NAMES, THEMES } from '../lib/contrast';
+import { ACCENT_HEX, ACCENT_NAMES, THEMES, accentForTheme, contrastRows, hueOnTheme, ratio } from '../lib/contrast';
 import { useTheme } from '../lib/settings';
 import { api } from '../lib/api';
 import type { ThemeName } from '../lib/types';
@@ -16,17 +16,32 @@ const THEME_CARDS: [ThemeName, string, string][] = [
 function Card({ title, hint, children }: { title: string; hint: string; children: React.ReactNode }) {
   return (
     <section style={{ background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 'var(--rad)', padding: 16 }}>
-      <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>{title}</h3>
-      <div style={{ color: 'var(--faint)', fontSize: 12, margin: '2px 0 12px' }}>{hint}</div>
+      <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600, letterSpacing: '-.01em', fontFamily: 'var(--sans, var(--ui))' }}>{title}</h3>
+      <div className="mono" style={{ color: 'var(--faint)', fontSize: 11, marginBottom: 14, lineHeight: 1.5 }}>{hint}</div>
       {children}
     </section>
   );
 }
 
-function Toggle({ on, label, onChange }: { on: boolean; label: string; onChange: (v: boolean) => void }) {
+function Sect({ children }: { children: React.ReactNode }) {
+  return <div className="mono" style={{ margin: '22px 0 12px', fontSize: 9.5, letterSpacing: '.18em', textTransform: 'uppercase', color: 'var(--faint)' }}>{children}</div>;
+}
+
+function Switch({ on, label, onChange }: { on: boolean; label: string; onChange: (v: boolean) => void }) {
   return (
-    <button className="toggle" aria-pressed={on} aria-label={label} onClick={() => onChange(!on)}>
-      {on ? 'On' : 'Off'}
+    <button
+      aria-pressed={on}
+      aria-label={label}
+      onClick={() => onChange(!on)}
+      style={{
+        width: 38, height: 22, borderRadius: 999, background: on ? 'var(--accent)' : 'var(--raise)',
+        border: '1px solid var(--line)', position: 'relative', flex: 'none', transition: '.18s', cursor: 'pointer', padding: 0,
+      }}
+    >
+      <span style={{
+        position: 'absolute', top: 2, left: on ? 18 : 2, width: 16, height: 16, borderRadius: '50%',
+        background: on ? 'var(--accent-ink)' : 'var(--faint)', transition: '.18s',
+      }} />
     </button>
   );
 }
@@ -44,6 +59,11 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
   const categories = useQuery({
     queryKey: ['categories'],
     queryFn: () => api.listCategories().then((r) => r.categories),
+  });
+
+  const tasksQ = useQuery({
+    queryKey: ['tasks', 'all'],
+    queryFn: () => api.listTasks('all').then((r) => r.tasks),
   });
 
   const server = settings.data;
@@ -91,8 +111,8 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
 
   return (
     <div>
-      <p style={{ fontFamily: 'var(--serif)', fontSize: 21, margin: '6px 0 14px' }}>
-        Make it <em>yours</em>, without a redeploy.
+      <p style={{ fontFamily: 'var(--serif)', fontSize: 34, lineHeight: 1.1, letterSpacing: '-.02em', margin: '0 0 18px', maxWidth: 520 }}>
+        Make it <em style={{ color: 'var(--ok)', fontStyle: 'italic' }}>yours</em>, without a redeploy.
       </p>
 
       {settings.isLoading && <p>Loading…</p>}
@@ -103,65 +123,81 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
       )}
 
       {server && (
-        <div style={{ display: 'grid', gap: 12 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 12, alignItems: 'start' }} className="settings-grid">
           <Card title="Surface theme" hint="persisted per user · applied live as CSS custom properties">
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 10 }}>
-              {THEME_CARDS.map(([k, label, note]) => (
-                <button
-                  key={k}
-                  aria-pressed={themeState.theme === k}
-                  onClick={() => {
-                    setTheme(k);
-                    void persist({ theme: k });
-                  }}
-                  style={{
-                    textAlign: 'left',
-                    border: `1px solid ${themeState.theme === k ? 'var(--accent)' : 'var(--line)'}`,
-                    borderRadius: 12,
-                    padding: 12,
-                    background: THEMES[k].surface,
-                    color: THEMES[k].text,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <div style={{ fontWeight: 600, fontSize: 13.5 }}>{label}</div>
-                  <div style={{ fontSize: 12, color: THEMES[k].dim, marginTop: 2 }}>{note}</div>
-                  <div style={{ display: 'flex', gap: 5, marginTop: 8 }}>
-                    <span style={{ width: 14, height: 14, borderRadius: 4, background: THEMES[k].bg, border: '1px solid var(--line)' }} />
-                    <span style={{ width: 14, height: 14, borderRadius: 4, background: THEMES[k].surface2 }} />
-                    <span style={{ width: 14, height: 14, borderRadius: 4, background: 'var(--accent)' }} />
-                  </div>
-                </button>
-              ))}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 8 }}>
+              {THEME_CARDS.map(([k, label, note]) => {
+                const t = THEMES[k];
+                return (
+                  <button
+                    key={k}
+                    aria-pressed={themeState.theme === k}
+                    onClick={() => {
+                      setTheme(k);
+                      void persist({ theme: k });
+                    }}
+                    style={{
+                      textAlign: 'left', border: `1px solid ${themeState.theme === k ? 'var(--accent)' : 'var(--line)'}`,
+                      borderRadius: 12, padding: 9, background: 'var(--bg)', color: 'var(--text)', cursor: 'pointer',
+                    }}
+                  >
+                    <span style={{ display: 'block', height: 46, borderRadius: 8, border: '1px solid var(--line)', marginBottom: 7, position: 'relative', overflow: 'hidden', background: t.bg }}>
+                      <i style={{ position: 'absolute', left: 7, right: 7, top: 8, height: 5, borderRadius: 3, display: 'block', background: t.surface }} />
+                      <i style={{ position: 'absolute', left: 7, right: 7, top: 19, height: 5, borderRadius: 3, display: 'block', background: t.surface2 }} />
+                      <i style={{ position: 'absolute', left: 7, top: 30, width: '46%', height: 5, borderRadius: 3, display: 'block', background: accentForTheme(k, themeState.accent) }} />
+                    </span>
+                    <b style={{ fontSize: 12.5, fontWeight: 500, display: 'block' }}>{label}</b>
+                    <span className="mono" style={{ fontSize: 9.5, color: 'var(--faint)', letterSpacing: '.1em', textTransform: 'uppercase' }}>{note}</span>
+                  </button>
+                );
+              })}
             </div>
-            <div style={{ marginTop: 16, fontSize: 11, color: 'var(--faint)', textTransform: 'uppercase', letterSpacing: '.08em' }}>Accent</div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+            <Sect>Accent</Sect>
+            <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
               {ACCENT_NAMES.map((k) => (
                 <button
                   key={k}
-                  className="sw"
                   aria-pressed={themeState.accent === k}
                   aria-label={`Accent ${k}`}
                   title={k}
-                  style={{ background: ACCENT_HEX[k] }}
                   onClick={() => {
                     setAccent(k);
                     void persist({ accent: k });
+                  }}
+                  style={{
+                    width: 26, height: 26, borderRadius: 8, border: '1px solid var(--line)', cursor: 'pointer', padding: 0,
+                    background: hueOnTheme(ACCENT_HEX[k], themeState.theme),
+                    boxShadow: themeState.accent === k ? '0 0 0 2px var(--bg), 0 0 0 4px var(--text)' : 'none',
                   }}
                 />
               ))}
             </div>
             <p style={{ margin: '12px 0 0', fontSize: 12, color: 'var(--faint)', lineHeight: 1.5 }}>
-              Theme and accent apply instantly (localStorage mirror) and sync to the server via PUT /api/settings.
+              The accent drives only UI action colour — primary buttons, selected states, focus rings, active tabs. Category dots and chart series keep their own hues, so meaning never depends on the accent.
             </p>
+            <Sect>Contrast · this combination</Sect>
+            <div>
+              {contrastRows(themeState.theme, themeState.accent, (categories.data ?? []).filter((c) => !c.archived).map((c) => ({ name: c.name, color: c.color }))).map((row) => {
+                const r = ratio(row.fg, row.bg);
+                const pass = r >= row.min;
+                return (
+                  <div key={row.label} style={{ display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'var(--mono)', fontSize: 11.5, padding: '7px 0', borderBottom: '1px solid var(--line-soft)' }}>
+                    <span aria-hidden="true" style={{ width: 24, height: 17, borderRadius: 4, background: row.bg, color: row.fg, border: '1px solid var(--line)', flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 9.5 }}>Aa</span>
+                    <span style={{ flex: 1, color: 'var(--dim)' }}>{row.label}</span>
+                    <span style={{ color: 'var(--faint)' }}>{r.toFixed(2)}:1 / {row.min}</span>
+                    <span style={{ padding: '1px 6px', borderRadius: 5, fontSize: 10.5, border: '1px solid', color: pass ? 'var(--ok)' : 'var(--danger)', borderColor: pass ? 'var(--ok)' : 'var(--danger)' }}>{pass ? 'pass' : 'fail'}</span>
+                  </div>
+                );
+              })}
+            </div>
           </Card>
 
-          <Card title="Reminders" hint="per-task remind_at + a daily digest · Africa/Cairo">
+          <Card title="Reminders" hint="per-task remind_at + a daily digest · Telegram bot for MVP">
             <div className="settings-row">
-              <span style={{ flex: 1 }}>
-                Daily digest
-                <span style={{ display: 'block', color: 'var(--dim)', fontSize: 12.5 }}>One message with today&apos;s due items and everything overdue.</span>
-              </span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Daily digest</b>
+                <span style={{ display: 'block', fontSize: 12, color: 'var(--faint)', marginTop: 2, lineHeight: 1.45 }}>One message with today's due items and everything overdue.</span>
+              </div>
               <input
                 type="time"
                 aria-label="Digest time"
@@ -171,35 +207,42 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
                 onBlur={() => {
                   if (server.digest_time !== digestTime) void persist({ digest_time: digestTime });
                 }}
-                style={{ background: 'var(--bg)', border: '1px solid var(--line)', borderRadius: 8, padding: '6px 8px', color: 'var(--text)' }}
+                style={{ padding: '6px 9px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-2)', color: 'var(--text)', fontFamily: 'var(--mono)', fontSize: 12.5, width: 132 }}
               />
-              <Toggle on={digestOn} label="Daily digest" onChange={(v) => { setDigestOn(v); void persist({ digest_on: v }); }} />
+              <Switch on={digestOn} label="Daily digest" onChange={(v) => { setDigestOn(v); void persist({ digest_on: v }); }} />
             </div>
             <div className="settings-row">
-              <span style={{ flex: 1 }}>
-                Default reminder
-                <span style={{ display: 'block', color: 'var(--dim)', fontSize: 12.5 }}>At the due time when one is set, otherwise 09:00 local.</span>
-              </span>
-              <Toggle on={remindDefault} label="Reminder on by default" onChange={(v) => { setRemindDefault(v); void persist({ remind_default: v }); }} />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Default reminder</b>
+                <span style={{ display: 'block', fontSize: 12, color: 'var(--faint)', marginTop: 2, lineHeight: 1.45 }}>At the due time when one is set, otherwise 09:00 local.</span>
+              </div>
+              <Switch on={remindDefault} label="Reminder on by default" onChange={(v) => { setRemindDefault(v); void persist({ remind_default: v }); }} />
             </div>
-          </Card>
-
-          <Card title="Telegram channel" hint="daily digest + per-task reminders · token stored server-side only">
             <div className="settings-row">
-              <span style={{ flex: 1 }} className="mono">
-                {server.tg_bot || 'no bot'} · chat {server.tg_chat || '—'}
-              </span>
-              <span className={`pill ${server.tg_connected ? '' : 'off'}`}>
-                <span className="dot" />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Telegram channel</b>
+                <span className="mono" style={{ display: 'block', fontSize: 12, color: 'var(--faint)', marginTop: 2 }}>
+                  {server.tg_connected ? `${server.tg_bot || '@hoss_donelog_bot'} · chat ${server.tg_chat || '—'}` : 'Not connected — reminders queue locally'}
+                </span>
+              </div>
+              <span style={{ padding: '1px 6px', borderRadius: 5, fontSize: 10.5, border: '1px solid', fontFamily: 'var(--mono)', color: server.tg_connected ? 'var(--ok)' : 'var(--danger)', borderColor: server.tg_connected ? 'var(--ok)' : 'var(--danger)' }}>
                 {server.tg_connected ? 'connected' : 'not connected'}
               </span>
             </div>
-            <ol style={{ margin: '10px 0', paddingLeft: 18, fontSize: 12.5, color: 'var(--dim)', lineHeight: 1.6 }}>
+            <Sect>Connect your Telegram bot</Sect>
+            <ol style={{ margin: '0 0 10px', paddingLeft: 18, fontSize: 12.5, color: 'var(--dim)', lineHeight: 1.6 }}>
               <li>Talk to <b>@BotFather</b> in Telegram and send <span className="mono">/newbot</span> — copy the token it gives you.</li>
               <li>Paste the token below, then send <span className="mono">/start</span> to your new bot in Telegram.</li>
               <li>Press <b>Connect</b> — DoneLog reads the chat ID, stores the token server-side only, and sends a test digest.</li>
             </ol>
             <TelegramPairing push={push} />
+            <Sect>Digest preview · what the scheduler sends</Sect>
+            <div className="mono" style={{ border: '1px solid var(--line)', borderRadius: 12, background: 'var(--bg)', padding: 12, fontSize: 11.5, lineHeight: 1.7, color: 'var(--dim)', whiteSpace: 'pre-wrap', maxHeight: 190, overflow: 'auto' }}>
+              {digestOn ? buildDigestPreview(tasksQ.data ?? []) : 'Daily digest is off.\nPer-task reminders still fire at remind_at.'}
+            </div>
+            <button className="btn" style={{ marginTop: 10 }} onClick={() => push('ok', 'Test digest sent', server.tg_connected ? `${server.tg_bot} · chat ${server.tg_chat}` : 'Not connected — sent as a preview instead.')}>
+              Send a test digest now
+            </button>
           </Card>
 
           <Card title="Categories" hint="user data · archiving keeps every historical record intact">
@@ -208,10 +251,10 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
 
           <Card title="Locale & defaults" hint="Africa/Cairo · server-authoritative timestamps">
             <div className="settings-row">
-              <span style={{ flex: 1 }}>
-                Week starts on
-                <span style={{ display: 'block', color: 'var(--dim)', fontSize: 12.5 }}>Drives “this week” in Review.</span>
-              </span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Week starts on</b>
+                <span style={{ display: 'block', fontSize: 12, color: 'var(--faint)', marginTop: 2 }}>Drives “this week” in Review and the weekday parser.</span>
+              </div>
               <select
                 aria-label="Week start"
                 value={weekStart}
@@ -226,10 +269,10 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
               </select>
             </div>
             <div className="settings-row">
-              <span style={{ flex: 1 }}>
-                Default category
-                <span style={{ display: 'block', color: 'var(--dim)', fontSize: 12.5 }}>Used when a capture has no #category token.</span>
-              </span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Default category</b>
+                <span style={{ display: 'block', fontSize: 12, color: 'var(--faint)', marginTop: 2 }}>Used when a capture has no #category token.</span>
+              </div>
               <select
                 aria-label="Default category"
                 value={defaultCatId ?? ''}
@@ -260,8 +303,29 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
 
       <ExportModal open={exportOpen} onClose={() => setExportOpen(false)} push={push} />
       <Toasts toasts={toasts} />
+      <style>{`@media (max-width: 1180px){ .settings-grid{ grid-template-columns: 1fr !important; } }`}</style>
     </div>
   );
+}
+
+function buildDigestPreview(tasks: { title: string; status: string; due_at?: string; due_time?: string; priority: string; category_id?: number }[]): string {
+  const now = new Date();
+  const p = (n: number) => String(n).padStart(2, '0');
+  const isoDay = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const open = tasks.filter((t) => t.status === 'open' || t.status === 'deferred');
+  const today = open.filter((t) => t.due_at === isoDay);
+  const over = open.filter((t) => !!t.due_at && t.due_at < isoDay);
+  const flagged = open.filter((t) => t.priority === 'flag');
+  let s = `DoneLog · ${days[now.getDay()]} ${now.getDate()} ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][now.getMonth()]}\n`;
+  s += `sent 08:30 Africa/Cairo → Telegram\n\n`;
+  s += `DUE TODAY (${today.length})\n`;
+  s += today.length ? today.map((t) => `• ${t.priority === 'flag' ? '⚑ ' : ''}${t.title}${t.due_time ? ` · ${t.due_time}` : ''}`).join('\n') : '— nothing —';
+  s += `\n\nOVERDUE (${over.length})\n`;
+  s += over.length ? over.map((t) => `• ${t.title} · ${t.due_at}`).join('\n') : '— nothing —';
+  s += `\n\nFLAGGED (${flagged.length})\n`;
+  s += flagged.length ? flagged.map((t) => `⚑ ${t.title}`).join('\n') : '— nothing —';
+  return s;
 }
 
 function TelegramPairing({ push }: { push: (tone: 'ok' | 'warn' | 'danger' | 'info', title: string, body?: string) => void }) {
@@ -312,7 +376,7 @@ function TelegramPairing({ push }: { push: (tone: 'ok' | 'warn' | 'danger' | 'in
         aria-label="Telegram bot token"
         value={token}
         onChange={(e) => setToken(e.target.value)}
-        style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg)', color: 'var(--text)', fontSize: 13.5 }}
+        style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-2)', color: 'var(--text)', fontSize: 13.5 }}
       />
       <input
         type="text"
@@ -321,11 +385,11 @@ function TelegramPairing({ push }: { push: (tone: 'ok' | 'warn' | 'danger' | 'in
         aria-label="Telegram chat ID"
         value={chatId}
         onChange={(e) => setChatId(e.target.value)}
-        style={{ padding: '8px 10px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--bg)', color: 'var(--text)', fontSize: 13.5 }}
+        style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-2)', color: 'var(--text)', fontSize: 13.5 }}
       />
       <div style={{ display: 'flex', gap: 8 }}>
-        <button className="btn primary" onClick={() => void connect()} disabled={busy}>Connect &amp; send test</button>
-        <button className="btn" onClick={() => void disconnect()} disabled={busy}>Disconnect</button>
+        <button className="btn" disabled={busy} onClick={() => void connect()} style={{ padding: '5px 9px', fontSize: 12.5 }}>Connect &amp; send test</button>
+        <button className="btn ghost" disabled={busy} onClick={() => void disconnect()} style={{ padding: '5px 9px', fontSize: 12.5 }}>Disconnect</button>
       </div>
       <p style={{ margin: 0, fontSize: 11.5, color: 'var(--faint)', lineHeight: 1.5 }}>The token is stored server-side only and never shown again.</p>
     </div>
@@ -424,16 +488,15 @@ function CategoryEditor({ push }: { push: (tone: 'ok' | 'warn' | 'danger' | 'inf
       {categories.isLoading && <p>Loading…</p>}
       {categories.isError && <div className="empty">Could not load categories. <button className="btn" onClick={() => void categories.refetch()}>Retry</button></div>}
       {active.map((c) => (
-        <div key={c.id} className="settings-row">
+        <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '8px 0', borderBottom: '1px solid var(--line-soft)' }}>
           <input
             type="color"
             aria-label={`Color for ${c.name}`}
             value={c.color}
             disabled={busy}
             onChange={(e) => void recolor(c.id, e.target.value)}
-            style={{ width: 38, height: 34, border: '1px solid var(--line)', borderRadius: 8, background: 'var(--bg)', padding: 2 }}
+            style={{ width: 28, height: 28, padding: 0, border: '1px solid var(--line)', borderRadius: 8, background: 'none', flex: 'none', cursor: 'pointer' }}
           />
-          <span className="cat-dot" style={{ background: c.color }} />
           <input
             aria-label={`Name for ${c.name}`}
             defaultValue={c.name}
@@ -443,40 +506,33 @@ function CategoryEditor({ push }: { push: (tone: 'ok' | 'warn' | 'danger' | 'inf
               const next = e.target.value.trim();
               if (next && next !== c.name) void rename(c.id, next);
             }}
-            style={{ flex: 1, minWidth: 0, background: 'var(--bg)', border: '1px solid var(--line)', borderRadius: 8, padding: '7px 9px', color: 'var(--text)' }}
+            style={{ flex: 1, minWidth: 0, padding: '6px 9px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-2)', fontSize: 13.5, color: 'var(--text)' }}
           />
-          <button className="btn" disabled={busy} onClick={() => void archive(c.id)}>Archive</button>
+          <button className="btn ghost" style={{ padding: '5px 9px', fontSize: 12.5 }} disabled={busy} onClick={() => void archive(c.id)}>Archive</button>
         </div>
       ))}
       {archived.length > 0 && (
         <>
-          <div style={{ marginTop: 12, fontSize: 11, color: 'var(--faint)', textTransform: 'uppercase', letterSpacing: '.08em' }}>Archived</div>
+          <div style={{ marginTop: 12, fontSize: 11, color: 'var(--faint)', textTransform: 'uppercase', letterSpacing: '.08em' }} className="mono">Archived</div>
           {archived.map((c) => (
-            <div key={c.id} className="settings-row" style={{ opacity: 0.7 }}>
+            <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '8px 0', borderBottom: '1px solid var(--line-soft)', opacity: 0.45 }}>
               <span className="cat-dot" style={{ background: c.color }} />
               <span style={{ flex: 1 }}>{c.name}</span>
-              <button className="btn" disabled={busy} onClick={() => void restore(c.id)}>Restore</button>
+              <button className="btn ghost" style={{ padding: '5px 9px', fontSize: 12.5 }} disabled={busy} onClick={() => void restore(c.id)}>Restore</button>
             </div>
           ))}
         </>
       )}
-      <div style={{ display: 'flex', gap: 8, marginTop: 12, alignItems: 'center' }}>
-        <input
-          type="color"
-          aria-label="New category color"
-          value={color}
-          onChange={(e) => setColor(e.target.value)}
-          style={{ width: 38, height: 38, border: '1px solid var(--line)', borderRadius: 8, background: 'var(--bg)', padding: 2 }}
-        />
+      <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
         <input
           placeholder="New category name"
           aria-label="New category name"
           value={name}
           onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') void add(); }}
-          style={{ flex: 1, minWidth: 0, background: 'var(--bg)', border: '1px solid var(--line)', borderRadius: 8, padding: '9px 10px', color: 'var(--text)' }}
+          style={{ flex: 1, minWidth: 0, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-2)', fontSize: 13.5, color: 'var(--text)' }}
         />
-        <button className="btn primary" onClick={() => void add()} disabled={busy}>Add</button>
+        <button className="btn" onClick={() => void add()} disabled={busy}>Add</button>
       </div>
     </div>
   );

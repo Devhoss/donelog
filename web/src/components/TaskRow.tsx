@@ -15,6 +15,15 @@ function tomorrow(): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+export function daysOpen(task: Task, todayStr?: string): number {
+  const today = todayStr ?? new Date().toISOString().slice(0, 10);
+  const created = (task.created_at ?? '').slice(0, 10);
+  if (!created) return 0;
+  const a = new Date(today + 'T12:00:00').getTime();
+  const b = new Date(created + 'T12:00:00').getTime();
+  return Math.max(0, Math.round((a - b) / 864e5));
+}
+
 export function useCompleteTask() {
   const qc = useQueryClient();
   return useMutation({
@@ -88,22 +97,57 @@ export function TaskRow({ task, cat, onOpen, onComplete, onDefer }: {
 }) {
   const today = new Date().toISOString().slice(0, 10);
   const overdue = !!task.due_at && task.due_at < today && (task.status === 'open' || task.status === 'deferred');
+  const soon = !!task.due_at && task.due_at === today;
+  const age = daysOpen(task, today);
+  const dueTxt = task.due_at
+    ? overdue
+      ? `${task.due_at}${task.due_time ? ' ' + task.due_time : ''} · overdue`
+      : soon
+        ? 'today'
+        : task.due_at
+    : 'no date';
+  const notesFirstLine = task.notes ? task.notes.split('\n')[0].trim() : '';
   return (
     <div className="row" onClick={onOpen} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') onOpen(); }}>
-      <button className="tick" aria-label={`Complete ${task.title}`} onClick={(e) => { e.stopPropagation(); onComplete(); }}>✓</button>
+      <button
+        className="tick"
+        aria-label={`Complete ${task.title}`}
+        onClick={(e) => { e.stopPropagation(); onComplete(); }}
+      >
+        <span className="tick-circle">✓</span>
+      </button>
       <div className="body">
-        <div className="title">{task.title}</div>
-        <div className="meta2">
-          {cat && (<><span className="cat-dot" style={{ background: catColor(cat) }} /><span className="cat-name">{cat.name}</span></>)}
-          {task.due_at && <span className={overdue ? 'overdue' : ''}>{task.due_at}{task.due_time ? ` ${task.due_time}` : ''}{overdue ? ' · overdue' : ''}</span>}
-          {task.deferred_until && <span>deferred → {task.deferred_until}</span>}
-          {task.recurrence !== 'none' && <span>↻ {task.recurrence}</span>}
-          {task.priority === 'flag' && <span className="flag" aria-label="flagged">⚑</span>}
-          {task.reminder_enabled && <span className="remind-dot" aria-label="reminder">●</span>}
-          {task.status === 'deferred' && <span>deferred</span>}
+        <div className="t-line">
+          {task.priority === 'flag' && <span className="t-flag" aria-label="flagged">⚑</span>}
+          <span className="t-title">{task.title}</span>
+          {task.due_time && !overdue && <span className="t-time mono">{task.due_time}</span>}
+          {task.reminder_enabled && <span className="remind-dot" aria-label="reminder">● remind</span>}
         </div>
+        <div className="t-sub">
+          {cat && (
+            <span className="t-cat">
+              <span className="cat-dot" style={{ background: catColor(cat) }} />
+              <span className="cat-name">{cat.name}</span>
+            </span>
+          )}
+          <span className={overdue ? 'overdue' : soon ? 'soon' : ''}>{dueTxt}</span>
+          <span className="t-age">{age}d open</span>
+          {task.deferred_until && <span>deferred → {task.deferred_until}</span>}
+          {task.recurrence !== 'none' && <span className="badge rec">{task.recurrence}</span>}
+          {task.status === 'deferred' && <span className="badge def">deferred</span>}
+          {task.status === 'skipped' && <span className="badge sk">skipped</span>}
+        </div>
+        {notesFirstLine && <div className="t-note-preview">{notesFirstLine}</div>}
       </div>
-      <button className="defer-btn" aria-label={`Defer ${task.title} to tomorrow`} onClick={(e) => { e.stopPropagation(); onDefer(tomorrow()); }}>→ defer</button>
+      <span className="t-age mono" title="Days since capture">{age}d</span>
+      <button
+        className="defer-btn"
+        aria-label={`Defer ${task.title} to tomorrow`}
+        onClick={(e) => { e.stopPropagation(); onDefer(tomorrow()); }}
+        title="Defer to tomorrow"
+      >
+        →
+      </button>
     </div>
   );
 }

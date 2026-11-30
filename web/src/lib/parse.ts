@@ -95,11 +95,13 @@ export function parseCapture(raw: string, categories: Category[], now: Date = ne
   }
 
   const results = Chrono.parse(raw, now, { forwardDate: true });
+  let cursor = 0;
   for (const res of results) {
-    const idx = res.text ? raw.indexOf(res.text, results.indexOf(res) > 0 ? 0 : 0) : -1;
-    const startIdx = idx >= 0 ? idx : raw.indexOf(res.text);
+    const found = res.text ? raw.indexOf(res.text, cursor) : -1;
+    const startIdx = found >= 0 ? found : raw.indexOf(res.text);
     if (startIdx < 0) continue;
     const endIdx = startIdx + res.text.length;
+    cursor = endIdx;
     const remindIdx = raw.toLowerCase().indexOf('remind');
     const isRemindSegment = reminder_enabled && remindIdx >= 0 && startIdx > remindIdx;
     const d = res.start.date();
@@ -108,7 +110,11 @@ export function parseCapture(raw: string, categories: Category[], now: Date = ne
       mask(startIdx, endIdx, 'remind', remind_at);
     } else if (!due_at) {
       due_at = fmtDate(d);
-      const hasTime = typeof res.start.get('hour') === 'number';
+      // Chrono imputes hour/minute for date-only phrases (e.g. "tomorrow"
+      // gets the current time in impliedValues). Only keep a due_time when
+      // the user actually typed one — marked in knownValues.hour.
+      const knownHour = (res.start as { knownValues?: Record<string, unknown> }).knownValues?.hour;
+      const hasTime = typeof knownHour === 'number';
       if (hasTime) due_time = fmtTime(d);
       mask(startIdx, endIdx, 'date', due_at + (due_time ? ' ' + due_time : ''));
     }

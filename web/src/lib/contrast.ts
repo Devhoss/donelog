@@ -79,6 +79,37 @@ export const CATEGORY_HUES: Record<string, string> = {
   Work: '#0A84FF', Money: '#30D158', Personal: '#FF375F', Admin: '#FF9F0A', Health: '#BF5AF2',
 };
 
+export const CHART_HUES = ['#0A84FF', '#30D158', '#FF375F', '#FF9F0A', '#BF5AF2', '#64D2FF', '#FFD60A', '#5E5CE6'];
+export const CHART_LIGHT = ['#0060DF', '#17803A', '#D70040', '#B25000', '#8E24C9', '#0A6E9E', '#8A6A00', '#4B45C6'];
+
+export function chartHue(index: number, theme: ThemeName): string {
+  const hues = theme === 'paper' ? CHART_LIGHT : CHART_HUES;
+  const n = ((index % hues.length) + hues.length) % hues.length;
+  return hues[n];
+}
+
+export function accentForTheme(theme: ThemeName, accent: AccentName): string {
+  return hueOnTheme(ACCENT_HEX[accent], theme);
+}
+
+export interface ContrastRow { label: string; fg: string; bg: string; min: number; }
+
+export function contrastRows(theme: ThemeName, accent: AccentName, categories: { name: string; color: string }[]): ContrastRow[] {
+  const t = THEMES[theme];
+  const a = accentForTheme(theme, accent);
+  const ink = accentInkFor(ACCENT_HEX[accent], theme);
+  return [
+    { label: 'Body text', fg: t.text, bg: t.surface, min: 4.5 },
+    { label: 'Secondary text', fg: t.dim, bg: t.surface, min: 4.5 },
+    { label: 'Muted meta', fg: t.faint, bg: t.surface, min: 4.5 },
+    { label: 'Accent button label', fg: ink, bg: a, min: 4.5 },
+    { label: 'Accent on surface', fg: a, bg: t.surface, min: 3 },
+    ...categories.map((c) => ({ label: `${c.name} label`, fg: hueOnTheme(c.color, theme), bg: t.surface, min: 4.5 })),
+    { label: 'Success', fg: hueOnTheme(SEMANTIC.ok, theme), bg: t.surface, min: 4.5 },
+    { label: 'Danger', fg: hueOnTheme(SEMANTIC.danger, theme), bg: t.surface, min: 4.5 },
+  ];
+}
+
 export const SEMANTIC: Record<string, string> = {
   ok: '#30D158', warn: '#FF9F0A', danger: '#FF453A', info: '#64D2FF',
 };

@@ -47,4 +47,27 @@ describe('capture parsing', () => {
   it('generates unique client op ids', () => {
     expect(newClientOpId()).not.toBe(newClientOpId());
   });
+
+  it('date-only phrases produce due_at with NO due_time (chrono forwardDate bug)', () => {
+    const cases: [string, string][] = [
+      ['Pay mom #money tomorrow', '2026-11-08'],
+      ['Pay mom #money Friday', '2026-11-13'],
+      ['Pay mom #money Nov 10', '2026-11-10'],
+      ['Pay mom #money in 3 days', '2026-11-10'],
+    ];
+    for (const [input, expected] of cases) {
+      const parsed = parseCapture(input, CATS, NOW);
+      expect(parsed.due_at, input).toBe(expected);
+      expect(parsed.due_time, input).toBeUndefined();
+      expect(parsed.toInput('op-x').due_time, input).toBeUndefined();
+    }
+  });
+
+  it('keeps due_time only for explicit-time phrases', () => {
+    const parsed = parseCapture('Pay mom #money tomorrow 3pm', CATS, NOW);
+    expect(parsed.due_at).toBe('2026-11-08');
+    expect(parsed.due_time).toBe('15:00');
+    const parsed24 = parseCapture('Pay mom #money Nov 10 15:00', CATS, NOW);
+    expect(parsed24.due_time).toBe('15:00');
+  });
 });

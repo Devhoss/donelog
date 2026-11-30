@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  bestMonth,
   currentMonthKey,
   deriveAbandoned,
   deriveCategoryBars,
+  deriveChartFoot,
   deriveDonut,
   deriveKpis,
   deriveLongest,
@@ -125,5 +127,37 @@ describe('review data derivation', () => {
     expect(months[0]).toBe('2025-02');
     expect(months[11]).toBe('2026-01');
     expect(monthLabel('2025-12')).toBe('Dec 2025');
+  });
+
+  it('chart footer: avg/streak/this-month incl 0/0 fixture', () => {
+    const foot = deriveChartFoot(FIXTURE.monthly);
+    expect(foot.total).toBe(14);
+    expect(foot.avgLabel).toBe('4.7');
+    expect(foot.longestStreak).toBe(3);
+    expect(foot.thisMonth).toBe(5);
+    expect(bestMonth(FIXTURE.monthly)).toBe('2025-12');
+    const empty = deriveChartFoot([]);
+    expect(empty.avgLabel).toBe('0.0');
+    expect(empty.longestStreak).toBe(0);
+    expect(empty.thisMonth).toBe(0);
+    expect(empty.total).toBe(0);
+    const zeros = deriveChartFoot([{ month: '2025-11', done: 0 }, { month: '2025-12', done: 0 }]);
+    expect(zeros.avgLabel).toBe('0.0');
+    expect(zeros.longestStreak).toBe(0);
+    const broken = deriveChartFoot([
+      { month: '2025-10', done: 3 },
+      { month: '2025-11', done: 0 },
+      { month: '2025-12', done: 2 },
+      { month: '2026-01', done: 1 },
+    ]);
+    expect(broken.longestStreak).toBe(2);
+  });
+
+  it('monthly bars with all-zero counts carry max 0 and finite labels', () => {
+    const bars = deriveMonthlyBars({ ...FIXTURE, monthly: [{ month: '2025-12', done: 0 }, { month: '2026-01', done: 0 }] });
+    expect(bars).toHaveLength(2);
+    expect(bars[0].done).toBe(0);
+    expect(bars[0].max).toBe(0);
+    expect(bars[0].short).toBe('Dec');
   });
 });

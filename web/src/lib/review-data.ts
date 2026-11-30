@@ -153,3 +153,41 @@ export function donutStroke(rate: number, circumference: number): number {
 export function formatPct(rate: number): string {
   return `${Math.round(clamp01(rate) * 100)}%`;
 }
+
+export interface ChartFoot {
+  avgPerMonth: number;
+  avgLabel: string;
+  longestStreak: number;
+  thisMonth: number;
+  total: number;
+}
+
+export function deriveChartFoot(monthly: { month: string; done: number }[]): ChartFoot {
+  const counts = monthly.map((p) => Math.max(0, p.done ?? 0));
+  const total = counts.reduce((a, b) => a + b, 0);
+  let streak = 0;
+  let longestStreak = 0;
+  for (const c of counts) {
+    streak = c > 0 ? streak + 1 : 0;
+    longestStreak = Math.max(longestStreak, streak);
+  }
+  const avg = counts.length > 0 ? total / counts.length : 0;
+  return {
+    avgPerMonth: avg,
+    avgLabel: avg.toFixed(1),
+    longestStreak,
+    thisMonth: counts.length > 0 ? counts[counts.length - 1] : 0,
+    total,
+  };
+}
+
+export function bestMonth(monthly: { month: string; done: number }[]): string {
+  if (!monthly.length) return '';
+  const top = monthly.reduce((m, p) => ((p.done ?? 0) > (m.done ?? 0) ? p : m), monthly[0]);
+  return top.month;
+}
+
+export function barHueIndex(i: number, hueCount: number = 8): number {
+  const n = ((i % hueCount) + hueCount) % hueCount;
+  return n;
+}

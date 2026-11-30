@@ -74,6 +74,15 @@ describe('settings PUT payload shapes (live API contract)', () => {
     expect(validateTelegram('123456:ABC', '12ab')).toMatch(/numeric/i);
   });
 
+  it('telegram validation: trims input and rejects whitespace-only', () => {
+    expect(validateTelegram('  123456:ABC  ', ' 88421207 ')).toBeNull();
+    expect(validateTelegram('   ', '88421207')).toMatch(/required/i);
+    expect(validateTelegram('123456:ABC', '   ')).toMatch(/required/i);
+    expect(validateTelegram('123456:ABC', '88421 207')).toMatch(/numeric/i);
+    expect(validateTelegram('123456:ABC', '-88421207')).toMatch(/numeric/i);
+    expect(buildTelegramConnectBody(' 123456:ABC ', ' 88421207 ')).toEqual({ token: '123456:ABC', chat_id: '88421207' });
+  });
+
   it('PUT round-trips the exact patch body through fetch', async () => {
     const calls: { url: string; method: string; body: string }[] = [];
     vi.stubGlobal(

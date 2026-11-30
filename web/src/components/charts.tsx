@@ -1,89 +1,91 @@
-import { deriveCategoryBars, deriveMonthlyBars, donutStroke, formatPct } from '../lib/review-data';
-import type { ReviewResult } from '../lib/types';
+import { deriveCategoryBars, deriveMonthlyBars, formatPct } from '../lib/review-data';
+import type { ReviewResult, ThemeName } from '../lib/types';
+import { chartHue } from '../lib/contrast';
 
-export function MonthlyBars({ review, selected, onSelect }: { review: ReviewResult; selected: string | null; onSelect: (month: string) => void }) {
+export function MonthlyBars({ review, selected, onSelect, theme = 'near-black' }: { review: ReviewResult; selected: string | null; onSelect: (month: string) => void; theme?: ThemeName }) {
   const bars = deriveMonthlyBars(review);
   const W = 640;
   const H = 210;
-  const padL = 8;
-  const padR = 8;
-  const padT = 22;
   const padB = 26;
-  const innerW = W - padL - padR;
-  const innerH = H - padT - padB;
-  const slot = bars.length ? innerW / bars.length : innerW;
-  const barW = Math.min(34, slot * 0.62);
-  const max = bars.reduce((m, b) => Math.max(m, b.max), 0) || 1;
+  const padT = 18;
+  const bw = W / 12;
+  const gap = 12;
+  const mx = Math.max(4, ...bars.map((b) => b.done));
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Items done per month" style={{ width: '100%', height: 'auto', display: 'block' }}>
+    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Items done per month" style={{ width: '100%', height: 'auto', display: 'block', overflow: 'visible' }}>
+      <style>{`.col{transition:opacity .15s;cursor:pointer}svg:hover .col{opacity:.55}svg .col:hover{opacity:1}`}</style>
+      <line x1={0} y1={H - padB} x2={W} y2={H - padB} stroke="var(--line)" strokeWidth={1} />
       {bars.map((b, i) => {
-        const cx = padL + slot * i + slot / 2;
-        const x = cx - barW / 2;
-        const h = max > 0 ? (b.done / max) * innerH : 0;
-        const y = padT + (innerH - h);
+        const h = (b.done / mx) * (H - padB - padT);
+        const x = i * bw + gap / 2;
+        const w = bw - gap;
+        const y = H - padB - h;
+        const col = chartHue(i, theme);
         const isSel = selected === b.month;
-        const isLast = i === bars.length - 1;
         return (
-          <g
-            key={b.month}
-            role="button"
-            tabIndex={0}
-            aria-label={`${b.label}: ${b.done} done`}
-            style={{ cursor: 'pointer' }}
-            onClick={() => onSelect(b.month)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                onSelect(b.month);
-              }
-            }}
-          >
-            <rect x={x} y={y} width={barW} height={Math.max(h, 2)} rx={4} fill={isSel ? 'var(--accent)' : isLast ? 'var(--text)' : 'var(--raise)'} opacity={isSel || isLast ? 1 : 0.9} stroke={isSel ? 'var(--faint)' : 'none'} strokeWidth={isSel ? 1 : 0} />
-            <text x={cx} y={y - 8} textAnchor="middle" fontSize={11} fill="var(--text)" fontFamily="var(--mono)" fontWeight={isSel || isLast ? 700 : 400}>
-              {b.done}
-            </text>
-            <text x={cx} y={H - 8} textAnchor="middle" fontSize={10.5} fill={isSel ? 'var(--text)' : 'var(--faint)'} fontFamily="var(--mono)">
-              {b.short}
-            </text>
+          <g key={b.month}>
+            <defs>
+              <linearGradient id={`g${i}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stopColor={col} stopOpacity=".95" />
+                <stop offset="1" stopColor={col} stopOpacity=".28" />
+              </linearGradient>
+            </defs>
+            <rect
+              className="col"
+              x={x}
+              y={y}
+              width={w}
+              height={Math.max(h, 0)}
+              rx={4}
+              fill={`url(#g${i})`}
+              stroke={isSel ? 'var(--text)' : 'none'}
+              strokeWidth={isSel ? 1.5 : 0}
+              role="button"
+              tabIndex={0}
+              aria-label={`${b.label}: ${b.done} done`}
+              onClick={() => onSelect(b.month)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onSelect(b.month);
+                }
+              }}
+            >
+              <animate attributeName="height" from="0" to={h} dur="0.7s" begin={`${i * 0.04}s`} fill="freeze" calcMode="spline" keySplines="0.2 0.8 0.2 1" keyTimes="0;1" values={`0;${h}`} />
+              <animate attributeName="y" from={H - padB} to={y} dur="0.7s" begin={`${i * 0.04}s`} fill="freeze" calcMode="spline" keySplines="0.2 0.8 0.2 1" keyTimes="0;1" values={`${H - padB};${y}`} />
+            </rect>
+            <text x={x + w / 2} y={y - 6} textAnchor="middle" fontSize={10} fill="var(--dim)" fontFamily="var(--mono)">{b.done}</text>
+            <text x={x + w / 2} y={H - 8} textAnchor="middle" fontSize={9.5} fill="var(--faint)" fontFamily="var(--mono)">{b.short}</text>
           </g>
         );
       })}
-      <line x1={padL} y1={padT + innerH + 0.5} x2={W - padR} y2={padT + innerH + 0.5} stroke="var(--line)" strokeWidth={1} />
     </svg>
   );
 }
 
-export function Donut({ review }: { review: ReviewResult }) {
-  const size = 120;
-  const r = 48;
-  const c = 2 * Math.PI * r;
+export function Donut({ review, rangeLabel = 'this month', theme = 'near-black' }: { review: ReviewResult; rangeLabel?: string; theme?: ThemeName }) {
+  const R = 42;
+  const C = 2 * Math.PI * R;
   const rate = typeof review.completion_rate === 'number' ? Math.min(1, Math.max(0, review.completion_rate)) : 0;
   const denom = (review.done ?? 0) + (review.abandoned ?? 0);
   const pct = denom > 0 ? rate : 0;
-  const dash = donutStroke(pct, c);
+  const off = C * (1 - pct);
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-      <svg viewBox={`0 0 ${size} ${size}`} aria-label={`Completion ${formatPct(pct)}`} style={{ width: 120, height: 120, flex: 'none' }}>
-        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--surface-2)" strokeWidth={12} />
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={r}
-          fill="none"
-          stroke="var(--accent)"
-          strokeWidth={12}
-          strokeLinecap="round"
-          strokeDasharray={`${dash} ${c - dash}`}
-          transform={`rotate(-90 ${size / 2} ${size / 2})`}
-        />
-        <text x={size / 2} y={size / 2 + 1} textAnchor="middle" dominantBaseline="middle" fontSize={22} fontWeight={700} fill="var(--text)" fontFamily="var(--serif)">
-          {formatPct(pct)}
-        </text>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+      <svg viewBox="0 0 100 100" aria-label={`Completion ${formatPct(pct)}`} style={{ width: 104, height: 104, flex: 'none', transform: 'rotate(-90deg)' }}>
+        <defs>
+          <linearGradient id="rg" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stopColor={chartHue(1, theme)} />
+            <stop offset="1" stopColor={chartHue(5, theme)} />
+          </linearGradient>
+        </defs>
+        <circle cx="50" cy="50" r={R} fill="none" stroke="var(--raise)" strokeWidth="9" />
+        <circle cx="50" cy="50" r={R} fill="none" stroke="url(#rg)" strokeWidth="9" strokeLinecap="round" strokeDasharray={C} strokeDashoffset={off} style={{ transition: 'stroke-dashoffset 1s cubic-bezier(.2,.8,.2,1)' }} />
       </svg>
       <div>
-        <div className="mono" style={{ fontSize: 22, fontWeight: 700 }}>{formatPct(pct)}</div>
-        <p style={{ margin: '4px 0 0', color: 'var(--dim)', fontSize: 12.5 }}>
-          done ÷ (done + abandoned) · {review.done ?? 0} / {denom}
+        <div style={{ fontSize: 30, fontWeight: 600, letterSpacing: '-.03em', fontFamily: 'var(--sans, var(--ui))' }}>{formatPct(pct)}</div>
+        <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--faint)', lineHeight: 1.5 }}>
+          {review.abandoned ?? 0} abandoned {rangeLabel}. Abandoning with a reason is a decision, not a failure — it stays countable.
         </p>
       </div>
     </div>
@@ -94,24 +96,24 @@ export function CategoryBars({ review, colors }: { review: ReviewResult; colors:
   const rows = deriveCategoryBars(review);
   if (!rows.length) return <p style={{ color: 'var(--faint)', fontSize: 13 }}>No category activity in this range.</p>;
   const max = Math.max(1, ...rows.map((r) => r.done));
-  const fallback = ['#0A84FF', '#30D158', '#FF375F', '#FF9F0A', '#BF5AF2', '#64D2FF', '#5E5CE6'];
+  const fallback = ['#0A84FF', '#30D158', '#FF375F', '#FF9F0A', '#BF5AF2'];
   return (
-    <div style={{ display: 'grid', gap: 10 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
       {rows.map((row, i) => {
         const color = colors.get(row.categoryId) ?? fallback[i % fallback.length];
         const w = max > 0 ? (row.done / max) * 100 : 0;
         return (
-          <div key={row.categoryId}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-              <span style={{ width: 9, height: 9, borderRadius: '50%', background: color, flex: 'none', display: 'inline-block' }} />
-              <span style={{ fontSize: 13.5 }}>{row.name}</span>
-              <span className="mono" style={{ marginLeft: 'auto', fontSize: 12, color: 'var(--dim)' }}>
-                {row.done} done · {row.abandoned} abandoned · {row.open} open
-              </span>
-            </div>
-            <div style={{ height: 8, borderRadius: 99, background: 'var(--surface-2)', overflow: 'hidden' }}>
-              <div style={{ width: `${w}%`, height: '100%', background: color, borderRadius: 99 }} />
-            </div>
+          <div key={row.categoryId} style={{ display: 'grid', gridTemplateColumns: '88px 1fr 104px', alignItems: 'center', gap: 10, fontSize: 13 }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 7, color: 'var(--dim)' }}>
+              <span className="cat-dot" style={{ background: color, color }} />
+              {row.name}
+            </span>
+            <span style={{ height: 9, borderRadius: 6, background: 'var(--raise)', overflow: 'hidden', position: 'relative', display: 'block' }}>
+              <span style={{ display: 'block', height: '100%', borderRadius: 6, width: `${w}%`, background: `linear-gradient(90deg, ${color}, ${color}55)` }} />
+            </span>
+            <span className="mono" style={{ fontSize: 11.5, color: 'var(--dim)', textAlign: 'right', whiteSpace: 'nowrap' }}>
+              {row.done} done{row.abandoned ? ` · ${row.abandoned} left` : ''}
+            </span>
           </div>
         );
       })}
