@@ -25,10 +25,6 @@ func main() {
 		}
 		os.Exit(1)
 	}
-	password := os.Getenv("DONELOG_PASSWORD")
-	if password == "" {
-		log.Fatal("DONELOG_PASSWORD required")
-	}
 	path := os.Getenv("DONELOG_DB")
 	if path == "" {
 		path = "./data/donelog.db"
@@ -42,7 +38,7 @@ func main() {
 	}
 	defer sdb.Close()
 	st := &store.Store{DB: sdb}
-	a, err := api.New(st, password)
+	a, err := api.New(st)
 	if err != nil {
 		log.Fatal(err)
 	}

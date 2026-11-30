@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"sync"
 	"fmt"
 	"strings"
 	"time"
@@ -121,16 +122,19 @@ type TransitionInput struct {
 }
 
 type Store struct {
-	DB      *sql.DB
-	Now     func() time.Time
-	OnWrite func(seq int64)
+	DB        *sql.DB
+	Now       func() time.Time
+	OnWrite   func(seq int64)
+	locMu     sync.Mutex
+	locCached *time.Location
 }
 
 func (s *Store) now() time.Time {
+	loc := s.Location()
 	if s.Now != nil {
-		return s.Now().In(Cairo)
+		return s.Now().In(loc)
 	}
-	return NowCairo()
+	return time.Now().In(loc)
 }
 
 func (s *Store) notify(seq int64) {
@@ -355,7 +359,7 @@ func (s *Store) ListTasks(view string) ([]Task, error) {
 	case "", "all":
 		rows, err = s.DB.Query(`SELECT ` + taskColumns + ` FROM tasks ORDER BY seq ASC, id ASC`)
 	case "today":
-		today := todayCairo()
+		today := s.now().Format("2006-01-02")
 		rows, err = s.DB.Query(`SELECT `+taskColumns+` FROM tasks WHERE status IN ('open','deferred') AND due_at IS NOT NULL AND due_at <= ? ORDER BY CASE WHEN priority='flag' THEN 0 ELSE 1 END, due_at ASC, id ASC`, today)
 	case "done":
 		rows, err = s.DB.Query(`SELECT ` + taskColumns + ` FROM tasks WHERE status='done' ORDER BY completed_at DESC, id DESC`)
@@ -522,13 +526,14 @@ func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
 	return t, nil
 }
 
-func nextInstanceDate(t Task, now time.Time) (string, bool) {
+func (s *Store) nextInstanceDate(t Task, now time.Time) (string, bool) {
+	loc := s.Location()
 	if t.Recurrence == "none" || t.SeriesStoppedAt != nil {
 		return "", false
 	}
 	var base time.Time
 	if t.RecurrenceAnchor != nil && *t.RecurrenceAnchor == "completion" {
-		base = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, Cairo)
+		base = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 	} else {
 		baseStr := ""
 		if t.InstanceDate != nil && *t.InstanceDate != "" {
@@ -539,7 +544,7 @@ func nextInstanceDate(t Task, now time.Time) (string, bool) {
 			baseStr = now.Format("2006-01-02")
 		}
 		var err error
-		base, err = time.ParseInLocation("2006-01-02", baseStr, Cairo)
+		base, err = time.ParseInLocation("2006-01-02", baseStr, loc)
 		if err != nil {
 			base = now
 		}
@@ -581,7 +586,7 @@ func (s *Store) spawnNext(tx *sql.Tx, cur Task, now time.Time, nowStr string) (i
 			cur.SeriesStoppedAt = &rootStopped.String
 		}
 	}
-	nextStr, ok := nextInstanceDate(cur, now)
+	nextStr, ok := s.nextInstanceDate(cur, now)
 	if !ok {
 		return 0, nil
 	}
@@ -810,17 +815,29 @@ func (s *Store) CurrentSeq() (int64, error) {
 	return v, err
 }
 
-func (s *Store) CreateSession(tokenHash string, expires time.Time) error {
+func (s *Store) CreateSession(tokenHash string, userID int64, expires time.Time) error {
 	nowStr := fmtTime(s.now())
-	_, err := s.DB.Exec(`INSERT INTO sessions(token_hash,created_at,expires_at) VALUES(?,?,?)`, tokenHash, nowStr, fmtTime(expires.UTC()))
+	_, err := s.DB.Exec(`INSERT INTO sessions(token_hash,user_id,created_at,expires_at) VALUES(?,?,?,?)`, tokenHash, userID, nowStr, fmtTime(expires.UTC()))
 	return err
 }
 
-func (s *Store) ValidSession(tokenHash string) bool {
-	var n int
+func (s *Store) SessionUser(tokenHash string) (User, bool) {
 	nowStr := fmtTime(s.now().UTC())
-	err := s.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE token_hash=? AND expires_at > ?`, tokenHash, nowStr).Scan(&n)
-	return err == nil && n > 0
+	var userID sql.NullInt64
+	err := s.DB.QueryRow(`SELECT user_id FROM sessions WHERE token_hash=? AND expires_at > ?`, tokenHash, nowStr).Scan(&userID)
+	if err != nil || !userID.Valid {
+		return User{}, false
+	}
+	u, err := s.GetUserByID(userID.Int64)
+	if err != nil {
+		return User{}, false
+	}
+	return u, true
+}
+
+func (s *Store) ValidSession(tokenHash string) bool {
+	_, ok := s.SessionUser(tokenHash)
+	return ok
 }
 
 func (s *Store) DeleteSession(tokenHash string) error {

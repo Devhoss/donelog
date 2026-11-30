@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -9,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,28 +24,54 @@ import (
 var PingInterval = 20 * time.Second
 
 type API struct {
-	Store        *store.Store
-	passwordHash []byte
-	salt         []byte
-	mu           sync.Mutex
-	subs         map[chan int64]struct{}
-	TG           *store.TelegramClient
+	Store *store.Store
+	mu    sync.Mutex
+	subs  map[chan int64]struct{}
+	TG    *store.TelegramClient
 }
 
-func New(st *store.Store, password string) (*API, error) {
-	salt := make([]byte, 16)
-	if _, err := rand.Read(salt); err != nil {
-		return nil, err
-	}
-	hash := argon2.IDKey([]byte(password), salt, 1, 64*1024, 4, 32)
-	a := &API{Store: st, passwordHash: hash, salt: salt, subs: make(map[chan int64]struct{}), TG: store.NewTelegramClient()}
+func New(st *store.Store) (*API, error) {
+	a := &API{Store: st, subs: make(map[chan int64]struct{}), TG: store.NewTelegramClient()}
 	st.OnWrite = a.broadcast
 	return a, nil
 }
 
-func (a *API) verifyPassword(pw string) bool {
-	hash := argon2.IDKey([]byte(pw), a.salt, 1, 64*1024, 4, 32)
-	return subtle.ConstantTimeCompare(hash, a.passwordHash) == 1
+func hashPassword(pw string) (string, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	hash := argon2.IDKey([]byte(pw), salt, 1, 64*1024, 4, 32)
+	return hex.EncodeToString(salt) + ":" + hex.EncodeToString(hash), nil
+}
+
+func verifyPassword(pw, stored string) bool {
+	parts := strings.SplitN(stored, ":", 2)
+	if len(parts) != 2 {
+		return false
+	}
+	salt, err := hex.DecodeString(parts[0])
+	if err != nil {
+		return false
+	}
+	want, err := hex.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	hash := argon2.IDKey([]byte(pw), salt, 1, 64*1024, 4, 32)
+	return subtle.ConstantTimeCompare(hash, want) == 1
+}
+
+var (
+	emailRe    = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+	usernameRe = regexp.MustCompile(`^[a-zA-Z0-9_]{3,24}$`)
+)
+
+type userCtxKey struct{}
+
+func userFromRequest(r *http.Request) (store.User, bool) {
+	u, ok := r.Context().Value(userCtxKey{}).(store.User)
+	return u, ok
 }
 
 func hashToken(token string) string {
@@ -64,8 +93,11 @@ func (a *API) broadcast(seq int64) {
 func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/healthz", a.healthz)
+	mux.HandleFunc("POST /api/signup", a.signup)
 	mux.HandleFunc("POST /api/login", a.login)
 	mux.HandleFunc("POST /api/logout", a.logout)
+	mux.HandleFunc("GET /api/me", a.requireAuth(a.me))
+	mux.HandleFunc("PUT /api/me/timezone", a.requireAuth(a.updateTimezone))
 	mux.HandleFunc("GET /api/tasks", a.requireAuth(a.listTasks))
 	mux.HandleFunc("POST /api/tasks", a.requireAuth(a.createTask))
 	mux.HandleFunc("GET /api/tasks/{id}", a.requireAuth(a.getTask))
@@ -128,18 +160,7 @@ func (a *API) healthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (a *API) login(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Password string `json:"password"`
-	}
-	if err := decodeBody(r, &body); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
-		return
-	}
-	if !a.verifyPassword(body.Password) {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid password"})
-		return
-	}
+func (a *API) issueSession(w http.ResponseWriter, user store.User, status int) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
@@ -147,12 +168,101 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 	}
 	token := hex.EncodeToString(raw)
 	expires := time.Now().Add(30 * 24 * time.Hour)
-	if err := a.Store.CreateSession(hashToken(token), expires); err != nil {
+	if err := a.Store.CreateSession(hashToken(token), user.ID, expires); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: "donelog_session", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Expires: expires})
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	writeJSON(w, status, map[string]any{"user": user})
+}
+
+func (a *API) signup(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Email    string `json:"email"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	email := strings.TrimSpace(body.Email)
+	username := strings.TrimSpace(body.Username)
+	if !emailRe.MatchString(email) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid email"})
+		return
+	}
+	if !usernameRe.MatchString(username) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid username"})
+		return
+	}
+	if len(body.Password) < 8 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password too short"})
+		return
+	}
+	hash, err := hashPassword(body.Password)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		return
+	}
+	user, err := a.Store.CreateUser(email, username, hash)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	a.issueSession(w, user, http.StatusCreated)
+}
+
+func (a *API) login(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Identifier string `json:"identifier"`
+		Password   string `json:"password"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	identifier := strings.TrimSpace(body.Identifier)
+	if identifier == "" || body.Password == "" {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
+		return
+	}
+	user, hash, err := a.Store.GetUserByIdentifier(identifier)
+	if err != nil || !verifyPassword(body.Password, hash) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
+		return
+	}
+	if err := a.Store.AdoptSettings(user.ID); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		return
+	}
+	a.issueSession(w, user, http.StatusOK)
+}
+
+func (a *API) me(w http.ResponseWriter, r *http.Request) {
+	user, _ := userFromRequest(r)
+	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+}
+
+func (a *API) updateTimezone(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	var body struct {
+		Timezone string `json:"timezone"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	updated, err := a.Store.UpdateUserTimezone(user.ID, strings.TrimSpace(body.Timezone))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"user": updated})
 }
 
 func sessionToken(r *http.Request) string {
@@ -166,11 +276,17 @@ func sessionToken(r *http.Request) string {
 func (a *API) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token := sessionToken(r)
-		if token == "" || !a.Store.ValidSession(hashToken(token)) {
+		if token == "" {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
-		next(w, r)
+		user, ok := a.Store.SessionUser(hashToken(token))
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		ctx := context.WithValue(r.Context(), userCtxKey{}, user)
+		next(w, r.WithContext(ctx))
 	}
 }
 

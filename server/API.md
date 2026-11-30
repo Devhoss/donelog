@@ -7,17 +7,45 @@ the offline queue lives client-side (IndexedDB); `processed_ops` is dedupe only.
 
 ## Auth
 
-Bootstrap: start the server with `DONELOG_PASSWORD=<plaintext>`. At startup
-the server hashes it with argon2id (salt generated in memory, hash kept in
-memory only — the plaintext is never stored). Optional env: `DONELOG_DB`
-(default `./data/donelog.db`), `ADDR` (default `:8080`).
+Accounts are per-user. The server starts with no password env var:
+`DONELOG_PASSWORD` is removed/ignored if set — a fresh DB is signup-first.
+Optional env: `DONELOG_DB` (default `./data/donelog.db`),
+`ADDR` (default `:8080`).
 
-- `POST /api/login` — `{ "password": "..." }` → `200 {"ok":true}` + httpOnly
-  `donelog_session` cookie (30 days). Wrong password → `401`.
-- `POST /api/logout` → `200 {"ok":true}`, clears cookie, deletes session.
+- `POST /api/signup` — `{ "email", "username", "password" }` → `201 { "user": {"id","email","username","timezone"} }`
+  + httpOnly `donelog_session` cookie (30 days). Passwords are hashed with
+  argon2id in the DB (never plaintext). Validation: email must look like
+  `x@y.z`, username 3–24 chars `[a-zA-Z0-9_]`, password ≥ 8 chars → `400`.
+  Duplicate email or username (case-insensitive) → `409`. New users default
+  to `timezone: "Africa/Cairo"`.
+- `POST /api/login` — `{ "identifier", "password" }` where `identifier` is the
+  email OR username (case-insensitive) → `200 { "user": {...} }` + session
+  cookie. Wrong/unknown credentials → `401`.
+- `POST /api/logout` → `200 { "ok": true }`, clears cookie, deletes session.
+- `GET /api/me` → `200 { "user": {"id","email","username","timezone"} }`;
+  unauthenticated → `401`.
+- `PUT /api/me/timezone` — `{ "timezone": "<IANA name>" }` → `200 { "user": {...} }`.
+  Validated with `time.LoadLocation`; unknown zone → `400`.
 - Every other `/api/*` route and `/events`, `/changes` require the session
   cookie; missing/invalid → `401 {"error":"unauthorized"}`.
 - `GET /api/healthz` is public: `200 {"ok":true}`.
+
+Sessions store a user_id alongside the token hash (migration `003_users.sql`
+adds `users`, `sessions.user_id`, `settings.user_id`; pre-existing session
+rows are cleared, forcing one re-login). The single existing `settings` row
+is lazily adopted by the first user who signs up or logs in
+(`UPDATE settings SET user_id = ? WHERE user_id IS NULL`), so the current
+theme/digest/Telegram configuration survives the upgrade.
+
+Timezone source: the settings owner's `users.timezone` (default
+`Africa/Cairo`). The scheduler digest, review boundaries, export month
+boundaries, and today/reminder defaults all read that location via
+`Store.Location()`; behaviour is identical when it is `Africa/Cairo`.
+
+Shared-ledger limitation (v1, explicit): tasks and categories are NOT scoped
+per user — all logged-in users see and edit the same ledger. Only accounts,
+sessions, the settings row owner, and timezone are per-user; per-user data
+scoping is a v2 limitation, not implemented here.
 
 ## Task shape
 

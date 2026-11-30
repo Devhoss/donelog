@@ -23,7 +23,7 @@ func setupTG(t *testing.T, tgBase string) *testEnv {
 	}
 	t.Cleanup(func() { sdb.Close() })
 	st := &store.Store{DB: sdb}
-	a, err := New(st, "test-password")
+	a, err := New(st)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,13 +33,13 @@ func setupTG(t *testing.T, tgBase string) *testEnv {
 	srv := httptest.NewServer(a.Handler())
 	t.Cleanup(srv.Close)
 	env := &testEnv{t: t, server: srv, client: srv.Client(), store: st}
-	resp, err := env.do("POST", "/api/login", map[string]string{"password": "test-password"}, "")
+	resp, err := env.do("POST", "/api/signup", map[string]string{"email": "test@example.com", "username": "testuser", "password": "test-password"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("login status %d", resp.StatusCode)
+	if resp.StatusCode != 201 {
+		t.Fatalf("signup status %d", resp.StatusCode)
 	}
 	for _, c := range resp.Cookies() {
 		if c.Name == "donelog_session" {

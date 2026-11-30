@@ -135,7 +135,8 @@ func (s *Store) RunDigest(sender Sender, now time.Time) (bool, error) {
 	if !st.DigestOn || !st.TgConnected || st.TgToken == nil || *st.TgToken == "" || st.TgChat == "" {
 		return false, nil
 	}
-	nowCairo := now.In(Cairo)
+	loc := s.Location()
+	nowCairo := now.In(loc)
 	hhmm := st.DigestTime
 	if !validDigestTime(hhmm) {
 		return false, nil
@@ -143,7 +144,7 @@ func (s *Store) RunDigest(sender Sender, now time.Time) (bool, error) {
 	var hh int
 	var mm int
 	fmt.Sscanf(hhmm, "%d:%d", &hh, &mm)
-	digestAt := time.Date(nowCairo.Year(), nowCairo.Month(), nowCairo.Day(), hh, mm, 0, 0, Cairo)
+	digestAt := time.Date(nowCairo.Year(), nowCairo.Month(), nowCairo.Day(), hh, mm, 0, 0, loc)
 	if nowCairo.Before(digestAt) {
 		return false, nil
 	}

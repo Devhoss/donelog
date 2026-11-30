@@ -27,6 +27,7 @@ type Settings struct {
 	TgChat            string  `json:"tg_chat"`
 	TgConnected       bool    `json:"tg_connected"`
 	TgToken           *string `json:"-"`
+	UserID            *int64  `json:"-"`
 	Seq               int64   `json:"seq"`
 	UpdatedAt         string  `json:"updated_at,omitempty"`
 }
@@ -114,7 +115,8 @@ func scanSettings(row interface{ Scan(dest ...any) error }) (Settings, error) {
 	var defCat sql.NullInt64
 	var token sql.NullString
 	var updated sql.NullString
-	err := row.Scan(&st.ID, &st.Theme, &st.Accent, &digestOn, &st.DigestTime, &remindDefault, &st.WeekStart, &defCat, &st.TgBot, &st.TgChat, &tgConnected, &token, &st.Seq, &updated)
+	var userID sql.NullInt64
+	err := row.Scan(&st.ID, &st.Theme, &st.Accent, &digestOn, &st.DigestTime, &remindDefault, &st.WeekStart, &defCat, &st.TgBot, &st.TgChat, &tgConnected, &token, &st.Seq, &updated, &userID)
 	if err != nil {
 		return st, err
 	}
@@ -129,10 +131,11 @@ func scanSettings(row interface{ Scan(dest ...any) error }) (Settings, error) {
 	if updated.Valid {
 		st.UpdatedAt = updated.String
 	}
+	st.UserID = nullIntPtr(userID)
 	return st, nil
 }
 
-const settingsColumns = `id,theme,accent,digest_on,digest_time,remind_default,week_start,default_category_id,tg_bot,tg_chat,tg_connected,tg_token,seq,updated_at`
+const settingsColumns = `id,theme,accent,digest_on,digest_time,remind_default,week_start,default_category_id,tg_bot,tg_chat,tg_connected,tg_token,seq,updated_at,user_id`
 
 func (s *Store) GetSettings() (Settings, error) {
 	row := s.DB.QueryRow(`SELECT ` + settingsColumns + ` FROM settings WHERE id=1`)

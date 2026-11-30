@@ -15,6 +15,7 @@ type ExportResult struct {
 }
 
 func (s *Store) ExportJSON() (ExportResult, error) {
+	now := s.now()
 	tasks, err := s.ListTasks("all")
 	if err != nil {
 		return ExportResult{}, err
@@ -43,19 +44,18 @@ func (s *Store) ExportJSON() (ExportResult, error) {
 	if err := rows.Err(); err != nil {
 		return ExportResult{}, err
 	}
-	now := s.now()
 	return ExportResult{
 		Tasks: tasks, Activity: activity, Categories: cats, Settings: st.Public(),
 		ExportedAt: now.UTC().Format(time.RFC3339),
 	}, nil
 }
 
-func fmtCairoDateTime(rfc string) string {
+func (s *Store) fmtDateTime(rfc string) string {
 	t, err := time.Parse(time.RFC3339, rfc)
 	if err != nil {
 		return rfc
 	}
-	return t.In(Cairo).Format("2006-01-02 15:04")
+	return t.In(s.Location()).Format("2006-01-02 15:04")
 }
 
 type mdTask struct {
@@ -70,17 +70,18 @@ type mdTask struct {
 }
 
 func (s *Store) ExportMarkdown(monthStr string) (string, error) {
+	loc := s.Location()
 	nowCairo := s.now()
 	monthStart := time.Time{}
 	titleMonth := ""
 	if strings.TrimSpace(monthStr) == "" {
-		monthStart = time.Date(nowCairo.Year(), nowCairo.Month(), 1, 0, 0, 0, 0, Cairo)
+		monthStart = time.Date(nowCairo.Year(), nowCairo.Month(), 1, 0, 0, 0, 0, loc)
 	} else {
-		parsed, err := time.ParseInLocation("2006-01", monthStr, Cairo)
+		parsed, err := time.ParseInLocation("2006-01", monthStr, loc)
 		if err != nil {
 			return "", fmt.Errorf("%w: invalid month", ErrBadRequest)
 		}
-		monthStart = time.Date(parsed.Year(), parsed.Month(), 1, 0, 0, 0, 0, Cairo)
+		monthStart = time.Date(parsed.Year(), parsed.Month(), 1, 0, 0, 0, 0, loc)
 	}
 	titleMonth = monthStart.Format("January 2006")
 	monthEnd := monthStart.AddDate(0, 1, 0)
@@ -103,11 +104,11 @@ func (s *Store) ExportMarkdown(monthStr string) (string, error) {
 			}
 			switch {
 			case completedAt != "":
-				m.ts = fmtCairoDateTime(completedAt)
+				m.ts = s.fmtDateTime(completedAt)
 			case abandonedAt != "":
-				m.ts = fmtCairoDateTime(abandonedAt)
+				m.ts = s.fmtDateTime(abandonedAt)
 			default:
-				m.ts = fmtCairoDateTime(updated)
+				m.ts = s.fmtDateTime(updated)
 			}
 			out = append(out, m)
 		}

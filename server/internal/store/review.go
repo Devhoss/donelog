@@ -51,7 +51,8 @@ func (s *Store) Review(rangeStr string, now time.Time) (ReviewResult, error) {
 		rangeStr = "month"
 	}
 	res.Range = rangeStr
-	nowCairo := now.In(Cairo)
+	loc := s.Location()
+	nowCairo := now.In(loc)
 	var start, end time.Time
 	var useRange bool
 	switch rangeStr {
@@ -60,12 +61,12 @@ func (s *Store) Review(rangeStr string, now time.Time) (ReviewResult, error) {
 		end = nowCairo
 		useRange = true
 	case "month":
-		start = time.Date(nowCairo.Year(), nowCairo.Month(), 1, 0, 0, 0, 0, Cairo)
+		start = time.Date(nowCairo.Year(), nowCairo.Month(), 1, 0, 0, 0, 0, loc)
 		end = start.AddDate(0, 1, 0)
 		useRange = true
 	case "year":
-		start = time.Date(nowCairo.Year(), 1, 1, 0, 0, 0, 0, Cairo)
-		end = time.Date(nowCairo.Year()+1, 1, 1, 0, 0, 0, 0, Cairo)
+		start = time.Date(nowCairo.Year(), 1, 1, 0, 0, 0, 0, loc)
+		end = time.Date(nowCairo.Year()+1, 1, 1, 0, 0, 0, 0, loc)
 		useRange = true
 	case "all":
 		useRange = false
@@ -120,7 +121,7 @@ func (s *Store) Review(rangeStr string, now time.Time) (ReviewResult, error) {
 	if res.ByCategory == nil {
 		res.ByCategory = []ByCategory{}
 	}
-	base := time.Date(nowCairo.Year(), nowCairo.Month(), 1, 0, 0, 0, 0, Cairo)
+	base := time.Date(nowCairo.Year(), nowCairo.Month(), 1, 0, 0, 0, 0, loc)
 	for i := 11; i >= 0; i-- {
 		ms := base.AddDate(0, -i, 0)
 		me := ms.AddDate(0, 1, 0)
@@ -141,8 +142,8 @@ func (s *Store) Review(rangeStr string, now time.Time) (ReviewResult, error) {
 		}
 		days := 0
 		if ct, err := time.Parse(time.RFC3339, created); err == nil {
-			cDate := time.Date(ct.In(Cairo).Year(), ct.In(Cairo).Month(), ct.In(Cairo).Day(), 0, 0, 0, 0, Cairo)
-			tDate := time.Date(nowCairo.Year(), nowCairo.Month(), nowCairo.Day(), 0, 0, 0, 0, Cairo)
+			cDate := time.Date(ct.In(loc).Year(), ct.In(loc).Month(), ct.In(loc).Day(), 0, 0, 0, 0, loc)
+			tDate := time.Date(nowCairo.Year(), nowCairo.Month(), nowCairo.Day(), 0, 0, 0, 0, loc)
 			days = int(tDate.Sub(cDate).Hours() / 24)
 			if days < 0 {
 				days = 0
