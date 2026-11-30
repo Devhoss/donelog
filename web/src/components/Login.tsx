@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { api } from '../lib/api';
+import { api, getApiBase, hasNativeServerUrl, setApiBase } from '../lib/api';
+import { isNative, normalizeServerUrl, writeStoredServerUrl } from '../lib/native';
 import { normalizeMe, validateLogin, validateSignup, type User } from '../lib/auth';
 import { useUser } from '../lib/user';
 import { Mark, Wordmark } from './Brand';
@@ -30,12 +31,44 @@ export function Login({ onDone }: { onDone: () => void }) {
   const [confirm, setConfirm] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
+  // The native app has no same-origin server: ask for the address once, test
+  // it, then keep it in app-private storage (changeable in Settings).
+  const [needsServer, setNeedsServer] = useState(() => isNative() && !hasNativeServerUrl());
+  const [serverUrl, setServerUrl] = useState(() => (hasNativeServerUrl() ? getApiBase() : ''));
+  const [serverErr, setServerErr] = useState('');
+  const [serverBusy, setServerBusy] = useState(false);
 
   const switchMode = (m: Mode) => {
     setMode(m);
     setErr('');
     setPassword('');
     setConfirm('');
+  };
+
+  const submitServer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (serverBusy) return;
+    const normalized = normalizeServerUrl(serverUrl);
+    if (!normalized) {
+      setServerErr('Enter an https:// address, e.g. https://hoss.tail4612bd.ts.net:8443');
+      return;
+    }
+    const previous = getApiBase();
+    setApiBase(normalized);
+    setServerBusy(true);
+    setServerErr('');
+    try {
+      const health = await api.healthz();
+      if ((health as { _offline?: boolean })?._offline) throw new Error('offline');
+      await writeStoredServerUrl(normalized);
+      setNeedsServer(false);
+      setErr('');
+    } catch {
+      setApiBase(previous);
+      setServerErr('Could not reach that server. Check the address and that Tailscale is connected.');
+    } finally {
+      setServerBusy(false);
+    }
   };
 
   const submitLogin = async (e: React.FormEvent) => {
@@ -111,6 +144,44 @@ export function Login({ onDone }: { onDone: () => void }) {
       setBusy(false);
     }
   };
+
+  if (needsServer) {
+    return (
+      <div className="login-wrap" style={{ background: 'var(--ink-0)' }}>
+        <div className="login-card" style={{ width: 'min(420px,94vw)', padding: 36 }}>
+          <div style={{ textAlign: 'center', marginBottom: 28 }}>
+            <Mark size={56} />
+            <div style={{ marginTop: 16 }}><Wordmark size={30} /></div>
+            <p style={{ fontFamily: 'var(--serif)', fontStyle: 'italic', fontSize: 22, color: 'var(--dim)', margin: '10px 0 0' }}>Nothing is deleted.</p>
+          </div>
+          <p className="sub" style={{ textAlign: 'center' }}>Connect to your DoneLog server.</p>
+          <form onSubmit={(e) => void submitServer(e)}>
+            <label htmlFor="server-url" style={{ fontSize: 12, color: 'var(--faint)', letterSpacing: '.08em', textTransform: 'uppercase' }}>Server address</label>
+            <input
+              id="server-url"
+              type="url"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="https://…"
+              value={serverUrl}
+              onChange={(e) => setServerUrl(e.target.value)}
+              style={{ padding: 13, marginBottom: 10 }}
+            />
+            <p className={`err${serverErr ? ' on' : ''}`} role="alert">{serverErr}</p>
+            <button className="btn primary" style={{ width: '100%', padding: 13, fontSize: 15 }} type="submit" disabled={serverBusy || !serverUrl.trim()}>
+              {serverBusy ? 'Checking…' : 'Connect'}
+            </button>
+          </form>
+          <p style={{ color: 'var(--faint)', fontSize: 12, lineHeight: 1.5, marginTop: 14 }}>
+            The https:// address of your server, tested before it is saved. Kept on this device only — change it later in Settings.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="login-wrap" style={{ background: 'var(--ink-0)' }}>

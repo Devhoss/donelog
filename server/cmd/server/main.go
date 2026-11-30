@@ -51,6 +51,9 @@ func main() {
 			if err := st.SchedulerTick(tg, time.Now()); err != nil {
 				log.Printf("scheduler tick: %v", err)
 			}
+			if err := st.PurgeExpiredSessions(); err != nil {
+				log.Printf("session purge: %v", err)
+			}
 		}
 	}()
 	addr := os.Getenv("ADDR")

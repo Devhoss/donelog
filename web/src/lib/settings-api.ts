@@ -1,4 +1,4 @@
-import { url } from './api';
+import { noteStatus, requestInit, url } from './api';
 import { resolveTimezone } from './timezone';
 import type { AccentName, Category, ThemeName } from './types';
 
@@ -38,13 +38,11 @@ export class SettingsApiError extends Error {
 }
 
 async function reqJSON<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url(path), {
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
-    ...init,
-  });
+  // Shared init: cookie on web, bearer token on native (a different origin).
+  const res = await fetch(url(path), requestInit(init));
   if (!res.ok) {
     const text = await res.text().catch(() => '');
+    noteStatus(res.status);
     throw new SettingsApiError(res.status, text);
   }
   if (res.status === 204) return undefined as T;
@@ -138,14 +136,20 @@ export const settingsApi = {
 };
 
 export async function fetchExportJson(): Promise<Blob> {
-  const res = await fetch(url('api/export.json'), { credentials: 'include' });
-  if (!res.ok) throw new SettingsApiError(res.status, await res.text().catch(() => ''));
+  const res = await fetch(url('api/export.json'), requestInit());
+  if (!res.ok) {
+    noteStatus(res.status);
+    throw new SettingsApiError(res.status, await res.text().catch(() => ''));
+  }
   return res.blob();
 }
 
 export async function fetchMarkdown(month: string): Promise<string> {
-  const res = await fetch(url(`api/export/markdown?month=${encodeURIComponent(month)}`), { credentials: 'include' });
-  if (!res.ok) throw new SettingsApiError(res.status, await res.text().catch(() => ''));
+  const res = await fetch(url(`api/export/markdown?month=${encodeURIComponent(month)}`), requestInit());
+  if (!res.ok) {
+    noteStatus(res.status);
+    throw new SettingsApiError(res.status, await res.text().catch(() => ''));
+  }
   return res.text();
 }
 

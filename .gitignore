@@ -10,3 +10,20 @@ data/
 .env.*
 !/.env.example
 .DS_Store
+
+# Android / Capacitor build setup (plan §8 item 1)
+*.jks
+*.keystore
+keystore.properties
+android/local.properties
+android/.gradle/
+android/app/build/
+android/build/
+# Platform actually lives at web/android (npm root = web/); root-anchored
+# patterns above do not match it, so mirror them at the real location.
+web/android/local.properties
+web/android/.gradle/
+web/android/app/build/
+web/android/build/
+docs-private/
+.superpowers/

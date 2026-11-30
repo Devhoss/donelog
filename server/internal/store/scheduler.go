@@ -273,31 +273,49 @@ func (s *Store) digestList(userID int64, where string, arg any) ([]string, error
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+
+	type drow struct {
+		title       string
+		catID       sql.NullInt64
+		tm          sql.NullString
+		location    sql.NullString
+		locationURL sql.NullString
+	}
+	var buf []drow
 	for rows.Next() {
-		var title string
-		var catID sql.NullInt64
-		var tm sql.NullString
-		var location sql.NullString
-		var locationURL sql.NullString
-		if err := rows.Scan(&title, &catID, &tm, &location, &locationURL); err != nil {
+		var r drow
+		if err := rows.Scan(&r.title, &r.catID, &r.tm, &r.location, &r.locationURL); err != nil {
 			return nil, err
 		}
-		line := "• <b>" + esc(title) + "</b>"
-		if catID.Valid {
-			if name, _, err := s.CategoryNameColor(userID, &catID.Int64); err == nil && name != "" {
+		buf = append(buf, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Release the single pooled connection before the per-row category
+	// lookups below. Querying while `rows` was still open deadlocked the
+	// 1-connection pool (see MaxOpenConns in internal/db) and wedged the
+	// whole server — scheduler included — on every boot with a categorized
+	// task.
+	rows.Close()
+
+	var out []string
+	for _, r := range buf {
+		line := "• <b>" + esc(r.title) + "</b>"
+		if r.catID.Valid {
+			if name, _, err := s.CategoryNameColor(userID, &r.catID.Int64); err == nil && name != "" {
 				line += " · " + esc(name)
 			}
 		}
-		if tm.Valid && tm.String != "" {
-			line += " · " + esc(tm.String)
+		if r.tm.Valid && r.tm.String != "" {
+			line += " · " + esc(r.tm.String)
 		}
-		if locHTML := locationHTML(location.String, locationURL.String); locHTML != "" {
+		if locHTML := locationHTML(r.location.String, r.locationURL.String); locHTML != "" {
 			line += " · " + locHTML
 		}
 		out = append(out, line)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s *Store) SchedulerTick(sender Sender, now time.Time) error {

@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api } from './lib/api';
+import { api, hasNativeServerUrl, setUnauthorizedHandler } from './lib/api';
+import { isNative } from './lib/native';
 import { db, outboxCount } from './lib/db';
 import { lastSynced, startSync } from './lib/sync';
 import { Login } from './components/Login';
@@ -58,19 +59,33 @@ export function App() {
   const [installDismissed, setInstallDismissed] = useState(false);
   const { toasts, push } = useToasts();
 
+  // A revoked or expired token drops the app back to the login screen.
   useEffect(() => {
-    api.authState()
-      .then((st: any) => {
-        if (st?.authed) {
-          const u = normalizeMe(st);
-          if (u) setUser(u);
-          setAuthed(true);
-        } else {
-          setAuthed(false);
-        }
-      })
-      .catch(() => api.listCategories().then(() => setAuthed(true)).catch((e2: any) => setAuthed(e2?.status === 401 ? false : true)));
-  }, [setUser]);
+    setUnauthorizedHandler(() => setAuthed(false));
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  useEffect(() => {
+      if (isNative() && !hasNativeServerUrl()) {
+        setAuthed(false);
+        return;
+      }
+      api.authState()
+        .then((st: any) => {
+          if (st?._offline) {
+            setAuthed(true);
+            return;
+          }
+          if (st?.authed) {
+            const u = normalizeMe(st);
+            if (u) setUser(u);
+            setAuthed(true);
+          } else {
+            setAuthed(false);
+          }
+        })
+        .catch(() => api.listCategories().then(() => setAuthed(true)).catch((e2: any) => setAuthed(e2?.status === 401 ? false : true)));
+    }, [setUser]);
 
   useEffect(() => {
     if (!authed) return;

@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { api, eventsUrl, ApiError } from './api';
+import { api, ApiError } from './api';
+import { openEventStream } from './events';
 import { getLastSeq, listOutbox, removeOutbox, setLastSeq, enqueueOutbox } from './db';
 import type { Task, TaskView } from './types';
 import { schedulePersist } from './query';
@@ -121,14 +122,10 @@ export function syncNow(client: QueryClient): Promise<void> {
 }
 
 export function startSync(client: QueryClient): () => void {
-  const es = new EventSource(eventsUrl(), { withCredentials: true });
   const onChanged = () => {
     void syncNow(client);
   };
-  es.addEventListener('tasks_changed', onChanged);
-  es.onmessage = onChanged;
-  es.onerror = () => {
-  };
+  const stopEvents = openEventStream(onChanged);
 
   const onVisible = () => {
     if (document.visibilityState === 'visible') void syncNow(client);
@@ -144,7 +141,7 @@ export function startSync(client: QueryClient): () => void {
   void syncNow(client);
 
   return () => {
-    es.close();
+    stopEvents();
     document.removeEventListener('visibilitychange', onVisible);
     window.removeEventListener('online', onOnline);
     unsub();

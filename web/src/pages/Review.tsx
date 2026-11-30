@@ -18,7 +18,7 @@ const RANGE_LABEL: Record<Range, string> = { week: 'this week', month: 'this mon
 
 function Panel({ title, hint, children }: { title: string; hint: string; children: React.ReactNode }) {
   return (
-    <section style={{ border: '1px solid var(--line)', borderRadius: 'var(--rad)', background: 'var(--surface)', padding: 16 }}>
+    <section style={{ border: '1px solid var(--line)', borderRadius: 'var(--rad)', background: 'var(--surface)', padding: 16, minWidth: 0 }}>
       <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600, letterSpacing: '-.01em', fontFamily: 'var(--sans, var(--ui))' }}>{title}</h3>
       <div className="mono" style={{ color: 'var(--faint)', fontSize: 11, marginBottom: 14 }}>{hint}</div>
       {children}
@@ -81,7 +81,7 @@ export function Review() {
           A changelog of a life, <em style={{ color: 'var(--ok)', fontStyle: 'italic' }}>kept</em>.
         </p>
         <span style={{ flex: 1 }} />
-        <div className="seg" role="tablist" aria-label="Review range">
+        <div className="seg" role="tablist" aria-label="Review range" style={{ minWidth: 0, flexShrink: 1 }}>
           {RANGES.map(([k, label]) => (
             <button key={k} role="tab" aria-selected={range === k} aria-pressed={range === k} onClick={() => setRange(k)}>
               {label}
@@ -99,7 +99,7 @@ export function Review() {
 
       {data && kpis && foot && (
         <>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 12, marginBottom: 14 }} className="review-kpis">
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,minmax(0,1fr))', gap: 12, marginBottom: 14 }} className="review-kpis">
             <Kpi k="Done" v={kpis.done} d={`closed ${RANGE_LABEL[range]}`} c="var(--ok)" />
             <Kpi k="Abandoned" v={kpis.abandoned} d="kept with a reason" c="var(--danger)" />
             <Kpi k="Still open" v={kpis.stillOpen} d={`${kpis.overdue} overdue`} c="var(--info)" />
@@ -117,7 +117,7 @@ export function Review() {
             </div>
           )}
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 12, alignItems: 'start' }} className="review-panels">
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.35fr) minmax(0,1fr)', gap: 12, alignItems: 'start' }} className="review-panels">
             <Panel title="Items done per month" hint={seriesNote}>
               <MonthlyBars review={data} selected={selectedMonth} theme={theme} onSelect={(m) => { setSelectedMonth((prev) => (prev === m ? null : m)); goToDoneLog(m); }} />
               <div style={{ display: 'flex', gap: 22, marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--line-soft)', flexWrap: 'wrap' }}>
@@ -137,7 +137,7 @@ export function Review() {
                   <b style={{ fontSize: 17, fontWeight: 600 }}>{data.abandoned ?? 0}</b>
                   <span className="mono" style={{ fontSize: 9.5, letterSpacing: '.14em', textTransform: 'uppercase', color: 'var(--faint)' }}>abandoned in period</span>
                 </div>
-                <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center' }}>
+                <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', minWidth: 0 }}>
                   <span style={{ fontSize: 11, color: 'var(--faint)' }}>click a column to open that month in the Done Log</span>
                 </div>
               </div>
@@ -178,7 +178,7 @@ export function Review() {
           </div>
         </>
       )}
-      <style>{`@media (max-width: 1180px){ .review-panels{ grid-template-columns: 1fr !important; } .review-kpis{ grid-template-columns: repeat(2,1fr) !important; } }`}</style>
+      <style>{`@media (max-width: 1180px){ .review-panels{ grid-template-columns: minmax(0,1fr) !important; } .review-kpis{ grid-template-columns: repeat(2,minmax(0,1fr)) !important; } }`}</style>
     </div>
   );
 }

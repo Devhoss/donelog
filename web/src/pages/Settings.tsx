@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ACCENT_HEX, ACCENT_NAMES, THEMES, accentForTheme, contrastRows, hueOnTheme, ratio } from '../lib/contrast';
 import { useTheme } from '../lib/settings';
-import { api } from '../lib/api';
+import { api, getApiBase, setApiBase } from '../lib/api';
+import { isNative, normalizeServerUrl, writeStoredServerUrl } from '../lib/native';
 import type { ThemeName } from '../lib/types';
 import { ExportModal, Toasts, useToasts } from '../components/ExportModal';
 import { SettingsApiError, WEEK_START_OPTIONS, settingsApi, validateTelegram, type LiveSettings } from '../lib/settings-api';
@@ -79,6 +80,8 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
   const [saving, setSaving] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
+  const [serverDraft, setServerDraft] = useState(() => (isNative() ? getApiBase() : ''));
+  const [serverBusy, setServerBusy] = useState(false);
 
   useEffect(() => {
     if (server) {
@@ -126,6 +129,35 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
     } catch {}
     await clearUserCache(qc);
     onLogout();
+  };
+
+  const saveServer = async () => {
+    const normalized = normalizeServerUrl(serverDraft);
+    if (!normalized) {
+      push('danger', 'Check the address', 'Enter an https:// server address.');
+      return;
+    }
+    const previous = getApiBase();
+    // Testing the address you are already signed in to must not sign you out.
+    const unchanged = normalized.replace(/\/+$/, '') === previous.replace(/\/+$/, '');
+    setApiBase(normalized);
+    setServerBusy(true);
+    try {
+      const health = await api.healthz();
+      if ((health as { _offline?: boolean })?._offline) throw new Error('offline');
+      await writeStoredServerUrl(normalized);
+      setServerDraft(normalized);
+      if (unchanged) {
+        push('ok', 'Server reachable', `${normalized} answered /api/healthz. Nothing changed.`);
+        return;
+      }
+      await logout();
+    } catch {
+      setApiBase(previous);
+      push('danger', 'Could not reach that server', 'Nothing changed — check the address and Tailscale.');
+    } finally {
+      setServerBusy(false);
+    }
   };
 
   return (
@@ -358,6 +390,30 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
               </div>
             )}
           </Card>
+
+          {isNative() && (
+            <Card title="Server" hint="the phone app talks to this address · stored on this device only">
+              <p className="mono" style={{ fontSize: 12, color: 'var(--dim)', wordBreak: 'break-all', margin: '0 0 10px' }}>{getApiBase()}</p>
+              <input
+                type="url"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                aria-label="Server address"
+                placeholder="https://…"
+                value={serverDraft}
+                onChange={(e) => setServerDraft(e.target.value)}
+                style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-2)', color: 'var(--text)', fontSize: 13 }}
+              />
+              <button className="btn" style={{ marginTop: 8 }} disabled={serverBusy} onClick={() => void saveServer()}>
+                {serverBusy ? 'Checking…' : 'Test & save'}
+              </button>
+              <p style={{ color: 'var(--faint)', fontSize: 12, margin: '8px 0 0', lineHeight: 1.5 }}>
+                Changing the address signs you out, so the next login uses it.
+              </p>
+            </Card>
+          )}
         </div>
       )}
 

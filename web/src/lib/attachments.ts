@@ -1,4 +1,15 @@
-import { url } from './api';
+import { authHeaders, url } from './api';
+import { isNative } from './native';
+
+// Native is a different origin: it authenticates with the bearer token, so the
+// cookie must be omitted there. Multipart uploads must not set Content-Type.
+function authInit(init?: RequestInit): RequestInit {
+  return {
+    credentials: isNative() ? 'omit' : 'include',
+    ...init,
+    headers: { ...authHeaders(), ...((init?.headers as Record<string, string>) ?? {}) },
+  };
+}
 
 export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 export const ATTACHMENT_ACCEPT = 'image/*,.pdf,.md,.txt';
@@ -88,27 +99,31 @@ async function jsonOrThrow<T>(res: Response): Promise<T> {
 
 export const attachmentsApi = {
   list: async (taskId: number): Promise<Attachment[]> => {
-    const res = await fetch(url(`api/tasks/${taskId}/attachments`), { credentials: 'include' });
+    const res = await fetch(url(`api/tasks/${taskId}/attachments`), authInit());
     const data = await jsonOrThrow<{ attachments: RawAttachment[] }>(res);
     return (data.attachments ?? []).map(normalizeAttachment);
   },
   upload: async (file: File, taskId: number): Promise<Attachment> => {
     // Multipart: do NOT set Content-Type here — the browser sets the boundary.
-    const res = await fetch(url('api/attachments'), {
-      method: 'POST',
-      credentials: 'include',
-      body: buildAttachmentFormData(file, taskId),
-    });
+    const res = await fetch(
+      url('api/attachments'),
+      authInit({
+        method: 'POST',
+        body: buildAttachmentFormData(file, taskId),
+      }),
+    );
     const data = await jsonOrThrow<{ attachment: RawAttachment }>(res);
     return normalizeAttachment(data.attachment);
   },
   remove: async (id: number): Promise<void> => {
-    const res = await fetch(url(`api/attachments/${id}`), {
-      method: 'PATCH',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ task_id: null }),
-    });
+    const res = await fetch(
+      url(`api/attachments/${id}`),
+      authInit({
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ task_id: null }),
+      }),
+    );
     await jsonOrThrow<unknown>(res);
   },
 };

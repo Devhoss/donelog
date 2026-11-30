@@ -9,6 +9,9 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
+      // Registered by hand in main.tsx so the native app never installs a
+      // service worker (its WebView must always load the bundled shell).
+      injectRegister: null,
       manifest: false,
       includeAssets: ['manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-512-maskable.png', 'apple-touch-icon.png', 'favicon.svg', 'favicon-32.png', 'favicon-48.png'],
       workbox: {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -90,7 +91,57 @@ func (a *API) broadcast(seq int64) {
 	}
 }
 
+const (
+	webSessionTTL    = 30 * 24 * time.Hour
+	nativeSessionTTL = 180 * 24 * time.Hour
+)
+
 func (a *API) Handler() http.Handler {
+	return a.withCORS(a.routes())
+}
+
+// corsOriginSet is the allowlist of native app origins. Only the Capacitor
+// WebView origin is listed by default; the web app is served same-origin and
+// needs no CORS headers at all. No wildcard, no credentials.
+func corsOriginSet() map[string]struct{} {
+	raw := strings.TrimSpace(os.Getenv("DONELOG_CORS_ORIGINS"))
+	if raw == "" {
+		raw = "https://localhost,capacitor://localhost,http://localhost"
+	}
+	set := make(map[string]struct{})
+	for _, origin := range strings.Split(raw, ",") {
+		if o := strings.TrimSpace(origin); o != "" {
+			set[o] = struct{}{}
+		}
+	}
+	return set
+}
+
+func (a *API) withCORS(next http.Handler) http.Handler {
+	allowed := corsOriginSet()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin != "" {
+			w.Header().Add("Vary", "Origin")
+			if _, ok := allowed[origin]; ok {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+				w.Header().Set("Access-Control-Max-Age", "600")
+				if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+			} else if r.Method == http.MethodOptions {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin not allowed"})
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (a *API) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/healthz", a.healthz)
 	mux.HandleFunc("POST /api/signup", a.signup)
@@ -170,19 +221,36 @@ func (a *API) healthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) issueSession(w http.ResponseWriter, user store.User, status int) {
+	a.issueSessionKind(w, user, status, store.SessionKindWeb, "")
+}
+
+// issueSessionKind creates the session row and returns the credential the
+// client can actually use: an httpOnly cookie for the web app, or a bearer
+// token (returned once) for the native app, whose WebView is a different origin.
+func (a *API) issueSessionKind(w http.ResponseWriter, user store.User, status int, kind, deviceLabel string) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
 	token := hex.EncodeToString(raw)
-	expires := time.Now().Add(30 * 24 * time.Hour)
-	if err := a.Store.CreateSession(hashToken(token), user.ID, expires); err != nil {
+	ttl := webSessionTTL
+	if kind == store.SessionKindNative {
+		ttl = nativeSessionTTL
+	}
+	expires := time.Now().Add(ttl)
+	if err := a.Store.CreateSessionWithKind(hashToken(token), user.ID, expires, kind, deviceLabel); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "donelog_session", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Expires: expires})
-	writeJSON(w, status, map[string]any{"user": user})
+	body := map[string]any{"user": user}
+	if kind == store.SessionKindNative {
+		body["token"] = token
+		body["expires_at"] = expires.UTC().Format(time.RFC3339)
+	} else {
+		http.SetCookie(w, &http.Cookie{Name: "donelog_session", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Expires: expires})
+	}
+	writeJSON(w, status, body)
 }
 
 func (a *API) resetRequest(w http.ResponseWriter, r *http.Request) {
@@ -243,9 +311,11 @@ func (a *API) resetConfirm(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) signup(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Email    string `json:"email"`
-		Username string `json:"username"`
-		Password string `json:"password"`
+		Email       string `json:"email"`
+		Username    string `json:"username"`
+		Password    string `json:"password"`
+		Native      bool   `json:"native"`
+		DeviceLabel string `json:"device_label"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
@@ -275,13 +345,30 @@ func (a *API) signup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	if body.Native {
+		a.issueSessionKind(w, user, http.StatusCreated, store.SessionKindNative, nativeLabel(body.DeviceLabel))
+		return
+	}
 	a.issueSession(w, user, http.StatusCreated)
+}
+
+func nativeLabel(label string) string {
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return "DoneLog mobile"
+	}
+	if len(label) > 64 {
+		return label[:64]
+	}
+	return label
 }
 
 func (a *API) login(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Identifier string `json:"identifier"`
-		Password   string `json:"password"`
+		Identifier  string `json:"identifier"`
+		Password    string `json:"password"`
+		Native      bool   `json:"native"`
+		DeviceLabel string `json:"device_label"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
@@ -301,15 +388,19 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
+	if body.Native {
+		a.issueSessionKind(w, user, http.StatusOK, store.SessionKindNative, nativeLabel(body.DeviceLabel))
+		return
+	}
 	a.issueSession(w, user, http.StatusOK)
 }
 
 func (a *API) authState(w http.ResponseWriter, r *http.Request) {
-	token := sessionToken(r)
+	token, native := requestToken(r)
 	var user store.User
 	ok := false
 	if token != "" {
-		user, ok = a.Store.SessionUser(hashToken(token))
+		user, ok = a.authenticate(token, native)
 	}
 	if !ok {
 		writeJSON(w, http.StatusOK, map[string]any{"authed": false, "user": nil})
@@ -352,14 +443,41 @@ func sessionToken(r *http.Request) string {
 	return c.Value
 }
 
+// bearerToken reads the native app's Authorization header. EventSource cannot
+// send headers, which is why the native client streams /events with fetch.
+func bearerToken(r *http.Request) string {
+	header := r.Header.Get("Authorization")
+	const prefix = "bearer "
+	if len(header) <= len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
+		return ""
+	}
+	return strings.TrimSpace(header[len(prefix):])
+}
+
+// requestToken returns the credential plus whether it arrived as a bearer
+// token (native) or as the httpOnly cookie (web).
+func requestToken(r *http.Request) (string, bool) {
+	if t := bearerToken(r); t != "" {
+		return t, true
+	}
+	return sessionToken(r), false
+}
+
+func (a *API) authenticate(token string, native bool) (store.User, bool) {
+	if native {
+		return a.Store.AuthenticateSession(hashToken(token), nativeSessionTTL)
+	}
+	return a.Store.SessionUser(hashToken(token))
+}
+
 func (a *API) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token := sessionToken(r)
+		token, native := requestToken(r)
 		if token == "" {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
-		user, ok := a.Store.SessionUser(hashToken(token))
+		user, ok := a.authenticate(token, native)
 		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
@@ -370,8 +488,7 @@ func (a *API) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (a *API) logout(w http.ResponseWriter, r *http.Request) {
-	token := sessionToken(r)
-	if token != "" {
+	if token, _ := requestToken(r); token != "" {
 		_ = a.Store.DeleteSession(hashToken(token))
 	}
 	http.SetCookie(w, &http.Cookie{Name: "donelog_session", Value: "", Path: "/", HttpOnly: true, MaxAge: -1})

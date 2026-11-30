@@ -5,6 +5,8 @@ import { App } from './App';
 import { ThemeProvider } from './lib/settings';
 import { UserProvider } from './lib/user';
 import { createQueryClient, restoreCache } from './lib/query';
+import { initNativeApi } from './lib/api';
+import { isNative } from './lib/native';
 import '@fontsource/instrument-serif/400.css';
 import '@fontsource/instrument-serif/400-italic.css';
 import '@fontsource/familjen-grotesk/400.css';
@@ -37,4 +39,15 @@ function render() {
   );
 }
 
-restoreCache(qc).then(render).catch(render);
+async function boot() {
+  await initNativeApi();
+  // The service worker must never register inside the Capacitor WebView: a
+  // cached app shell from a previous install otherwise masks the real bundle.
+  if (!isNative()) {
+    const { registerSW } = await import('virtual:pwa-register');
+    registerSW({ immediate: true });
+  }
+  restoreCache(qc).then(render).catch(render);
+}
+
+void boot();

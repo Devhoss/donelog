@@ -103,10 +103,10 @@ export function CategoryBars({ review, colors }: { review: ReviewResult; colors:
         const color = colors.get(row.categoryId) ?? fallback[i % fallback.length];
         const w = max > 0 ? (row.done / max) * 100 : 0;
         return (
-          <div key={row.categoryId} style={{ display: 'grid', gridTemplateColumns: '88px 1fr 104px', alignItems: 'center', gap: 10, fontSize: 13 }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 7, color: 'var(--dim)' }}>
+          <div key={row.categoryId} style={{ display: 'grid', gridTemplateColumns: '88px minmax(0,1fr) auto', alignItems: 'center', gap: 10, fontSize: 13 }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 7, color: 'var(--dim)', minWidth: 0 }}>
               <span className="cat-dot" style={{ background: color, color }} />
-              {row.name}
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{row.name}</span>
             </span>
             <span style={{ height: 9, borderRadius: 6, background: 'var(--raise)', overflow: 'hidden', position: 'relative', display: 'block' }}>
               <span style={{ display: 'block', height: '100%', borderRadius: 6, width: `${w}%`, background: `linear-gradient(90deg, ${color}, ${color}55)` }} />

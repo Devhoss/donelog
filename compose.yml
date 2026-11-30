@@ -15,6 +15,10 @@ services:
       - DONELOG_DB=/data/donelog.db
       - ADDR=:8080
       - TZ=Africa/Cairo
+      # CORS allowlist for the native app's fetch calls (origin https://localhost)
+      # and the LAN/HTTPS routes the phone may use. Comma-separated, exact
+      # origins, no wildcard. Override in .env if a URL changes.
+      - DONELOG_CORS_ORIGINS=${DONELOG_CORS_ORIGINS:-https://localhost,capacitor://localhost,http://localhost,https://donelog.home.lab,http://192.168.100.36:2022,https://hoss.tail4612bd.ts.net:8443}
     healthcheck:
       test: ["CMD", "/donelog", "healthcheck"]
       interval: 30s

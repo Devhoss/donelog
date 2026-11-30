@@ -956,24 +956,88 @@ func (s *Store) CurrentSeq() (int64, error) {
 	return v, err
 }
 
+const (
+	SessionKindWeb    = "web"
+	SessionKindNative = "native"
+)
+
+// SessionInfo is the stored shape of a session row. Web sessions live in an
+// httpOnly cookie and keep a fixed expiry; native sessions are bearer tokens
+// with a long sliding expiry, so a phone that stays idle for weeks still works.
+type SessionInfo struct {
+	UserID      int64
+	Kind        string
+	DeviceLabel string
+	ExpiresAt   time.Time
+	LastUsedAt  time.Time
+}
+
 func (s *Store) CreateSession(tokenHash string, userID int64, expires time.Time) error {
+	return s.CreateSessionWithKind(tokenHash, userID, expires, SessionKindWeb, "")
+}
+
+func (s *Store) CreateSessionWithKind(tokenHash string, userID int64, expires time.Time, kind, deviceLabel string) error {
 	nowStr := fmtTime(s.now())
-	_, err := s.DB.Exec(`INSERT INTO sessions(token_hash,user_id,created_at,expires_at) VALUES(?,?,?,?)`, tokenHash, userID, nowStr, fmtTime(expires.UTC()))
+	_, err := s.DB.Exec(`INSERT INTO sessions(token_hash,user_id,created_at,expires_at,kind,device_label,last_used_at) VALUES(?,?,?,?,?,?,?)`,
+		tokenHash, userID, nowStr, fmtTime(expires.UTC()), kind, deviceLabel, nowStr)
 	return err
 }
 
-func (s *Store) SessionUser(tokenHash string) (User, bool) {
-	nowStr := fmtTime(s.now().UTC())
+func (s *Store) sessionInfo(tokenHash string) (SessionInfo, bool) {
+	var info SessionInfo
 	var userID sql.NullInt64
-	err := s.DB.QueryRow(`SELECT user_id FROM sessions WHERE token_hash=? AND expires_at > ?`, tokenHash, nowStr).Scan(&userID)
+	var expires, lastUsed, kind, label sql.NullString
+	err := s.DB.QueryRow(`SELECT user_id,expires_at,kind,device_label,last_used_at FROM sessions WHERE token_hash=?`, tokenHash).
+		Scan(&userID, &expires, &kind, &label, &lastUsed)
 	if err != nil || !userID.Valid {
+		return info, false
+	}
+	exp, perr := time.Parse(time.RFC3339, expires.String)
+	if perr != nil || !s.now().UTC().Before(exp.UTC()) {
+		return info, false
+	}
+	info.UserID = userID.Int64
+	info.Kind = kind.String
+	if info.Kind == "" {
+		info.Kind = SessionKindWeb
+	}
+	info.DeviceLabel = label.String
+	info.ExpiresAt = exp
+	if lastUsed.Valid {
+		info.LastUsedAt, _ = time.Parse(time.RFC3339, lastUsed.String)
+	}
+	return info, true
+}
+
+func (s *Store) SessionUser(tokenHash string) (User, bool) {
+	return s.AuthenticateSession(tokenHash, 0)
+}
+
+// AuthenticateSession resolves a session and, for native sessions, slides the
+// expiry forward so the phone session does not die from idleness. The write is
+// throttled to once an hour; web sessions are never extended.
+func (s *Store) AuthenticateSession(tokenHash string, nativeTTL time.Duration) (User, bool) {
+	info, ok := s.sessionInfo(tokenHash)
+	if !ok {
 		return User{}, false
 	}
-	u, err := s.GetUserByID(userID.Int64)
+	now := s.now()
+	if info.Kind == SessionKindNative && nativeTTL > 0 && (info.ExpiresAt.Sub(now) < nativeTTL || now.Sub(info.LastUsedAt) > time.Hour) {
+		_, _ = s.DB.Exec(`UPDATE sessions SET expires_at=?, last_used_at=? WHERE token_hash=?`,
+			fmtTime(now.Add(nativeTTL).UTC()), fmtTime(now), tokenHash)
+	}
+	u, err := s.GetUserByID(info.UserID)
 	if err != nil {
 		return User{}, false
 	}
 	return u, true
+}
+
+// PurgeExpiredSessions removes rows past their own expiry. Native rows are
+// covered by their long sliding expiry, never by the web idle rule.
+func (s *Store) PurgeExpiredSessions() error {
+	_, err := s.DB.Exec(`DELETE FROM sessions WHERE expires_at <= ?`, fmtTime(s.now().UTC()))
+	return err
 }
 
 func (s *Store) ValidSession(tokenHash string) bool {

@@ -95,7 +95,7 @@ button{cursor:pointer;background:none;border:0;color:inherit}
 .search .kbd{position:absolute;right:8px}
 .search-icon-only{display:grid;width:38px;height:38px;border-radius:12px;border:1px solid var(--line);background:var(--ink-1);color:var(--dim);place-items:center;flex:none}
 .search-icon-only svg{width:17px;height:17px}
-.scroller{overflow-y:auto;flex:1;min-height:0;padding:22px 26px 90px;scroll-behavior:smooth}
+.scroller{overflow-y:auto;overflow-x:hidden;flex:1;min-width:0;min-height:0;padding:22px 26px 90px;scroll-behavior:smooth}
 
 .spacer{flex:1}
 
@@ -388,16 +388,19 @@ select.sel{padding:6px 10px;border-radius:var(--r-s);border:1px solid var(--line
 
 /* ---------- responsive shell ---------- */
 @media (max-width:1180px){
-  .panels{grid-template-columns:1fr}
-  .stats{grid-template-columns:repeat(2,1fr)}
-  .set-grid{grid-template-columns:1fr}
+  .panels{grid-template-columns:minmax(0,1fr)}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .set-grid{grid-template-columns:minmax(0,1fr)}
 }
 @media (max-width:1023px){
   :root{--rail:0px}
   .app{grid-template-columns:1fr}
   .rail{display:none}
   .tabbar{display:block}
-  .topbar{flex-wrap:nowrap;padding:10px 14px;gap:8px}
+  /* Android WebView resolves env(safe-area-inset-top) to 0 under edge-to-edge,
+     so the status-bar band needs a deterministic floor, not just env(). */
+  .topbar{flex-wrap:nowrap;padding:max(calc(env(safe-area-inset-top, 0px) + 10px), 48px) 14px 10px;gap:8px}
+  .login-wrap{padding:calc(20px + env(safe-area-inset-top, 0px)) 20px 20px}
   .topbar .title{flex:1;min-width:0}
   .topbar .sub{max-width:none}
   .sync{padding:4px 7px;font-size:10px;white-space:nowrap}
