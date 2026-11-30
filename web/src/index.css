@@ -169,6 +169,7 @@ button{cursor:pointer;background:none;border:0;color:inherit}
 .tog[aria-pressed="true"]{color:var(--text);border-color:currentColor}
 .tog.flag[aria-pressed="true"]{color:var(--danger);background:color-mix(in srgb,var(--danger) 12%,var(--ink-1))}
 .tog.bell[aria-pressed="true"]{color:var(--ok);background:color-mix(in srgb,var(--ok) 12%,var(--ink-1))}
+.btn.primary .kbd{font-size:13px;padding:3px 7px;color:var(--accent-ink);border-color:color-mix(in srgb,var(--accent-ink) 30%,transparent)}
 .tog input[type=time]{border:0;background:none;padding:0;font-family:var(--mono);font-size:12px;width:84px;color:inherit;color-scheme:dark}
 .tog input[type=time]:focus{outline:none}
 .cap-hint{font-family:var(--mono);font-size:11px;color:var(--faint);margin-left:auto}
