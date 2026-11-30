@@ -97,8 +97,7 @@ export function validateTelegram(token: string, chatId: string): string | null {
   const c = chatId.trim();
   if (!t) return 'Bot token is required.';
   if (!t.includes(':')) return 'Bot token must look like 123456:ABC-DEF… (no colon found).';
-  if (!c) return 'Chat ID is required (send /start to your bot first).';
-  if (!/^\d+$/.test(c)) return 'Chat ID must be numeric (e.g. 88421207).';
+  if (c && !/^\d+$/.test(c)) return 'Chat ID must be numeric (e.g. 88421207) — or leave it empty to auto-detect after /start.';
   return null;
 }
 

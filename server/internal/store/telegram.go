@@ -92,6 +92,62 @@ func (c *TelegramClient) GetMe(token string) (string, error) {
 	return out.Result.Username, nil
 }
 
+func (c *TelegramClient) DetectChatID(token string) (string, error) {
+	url := c.BaseURL + "/bot" + token + "/getUpdates"
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != 200 {
+		return "", &TelegramError{StatusCode: resp.StatusCode, Message: string(body)}
+	}
+	var out struct {
+		OK     bool `json:"ok"`
+		Result []struct {
+			Message struct {
+				Chat struct {
+					ID int64 `json:"id"`
+				} `json:"chat"`
+				Text string `json:"text"`
+			} `json:"message"`
+			EditedMessage struct {
+				Chat struct {
+					ID int64 `json:"id"`
+				} `json:"chat"`
+				Text string `json:"text"`
+			} `json:"edited_message"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		return "", err
+	}
+	if !out.OK {
+		return "", &TelegramError{StatusCode: resp.StatusCode, Message: string(body)}
+	}
+	var latest string
+	for _, u := range out.Result {
+		for _, m := range []struct {
+			id   int64
+			text string
+		}{{u.Message.Chat.ID, u.Message.Text}, {u.EditedMessage.Chat.ID, u.EditedMessage.Text}} {
+			if m.id == 0 {
+				continue
+			}
+			if strings.HasPrefix(m.text, "/start") {
+				return fmt.Sprintf("%d", m.id), nil
+			}
+			latest = fmt.Sprintf("%d", m.id)
+		}
+	}
+	return latest, nil
+}
+
 func (c *TelegramClient) SendMessage(token, chatID, text string) error {
 	url := c.BaseURL + "/bot" + token + "/sendMessage"
 	payload, _ := json.Marshal(map[string]string{"chat_id": chatID, "text": text, "disable_web_page_preview": "true"})
@@ -119,8 +175,18 @@ type Sender interface {
 func (s *Store) ConnectTelegram(token, chatID string, tg *TelegramClient) (PublicSettings, error) {
 	token = strings.TrimSpace(token)
 	chatID = strings.TrimSpace(chatID)
-	if token == "" || chatID == "" {
-		return PublicSettings{}, fmt.Errorf("%w: token and chat_id required", ErrBadRequest)
+	if token == "" {
+		return PublicSettings{}, fmt.Errorf("%w: token required", ErrBadRequest)
+	}
+	if chatID == "" {
+		detected, derr := tg.DetectChatID(token)
+		if derr != nil {
+			return PublicSettings{}, fmt.Errorf("%w: %v", ErrTelegram, derr)
+		}
+		chatID = detected
+	}
+	if chatID == "" {
+		return PublicSettings{}, fmt.Errorf("%w: no chat found — send /start to your bot first, then connect again", ErrBadRequest)
 	}
 	username, err := tg.GetMe(token)
 	if err != nil {

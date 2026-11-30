@@ -356,6 +356,11 @@ func min(a, b int) int {
 func fakeTelegram(getMeStatus int) (base string, closeFn func()) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/getUpdates") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true,"result":[{"message":{"chat":{"id":9172946342},"text":"/start"}}]}`))
+			return
+		}
 		if strings.Contains(r.URL.Path, "/getMe") {
 			if getMeStatus != 200 {
 				w.WriteHeader(getMeStatus)
@@ -409,6 +414,24 @@ func TestTelegramConnectSuccess(t *testing.T) {
 	}
 	if st.TgToken == nil || *st.TgToken != token {
 		t.Fatalf("token not stored internally")
+	}
+}
+
+func TestTelegramConnectAutoDetectsChat(t *testing.T) {
+	base, closeFn := fakeTelegram(200)
+	defer closeFn()
+	env := setupTG(t, base)
+	resp, err := env.do("POST", "/api/settings/telegram/connect", map[string]string{"token": "test-token-123-secret"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("auto-detect connect status %d", resp.StatusCode)
+	}
+	s, _ := getSettings(t, env)
+	if s["tg_chat"] != "9172946342" {
+		t.Fatalf("auto-detected tg_chat=%v want 9172946342", s["tg_chat"])
 	}
 }
 
