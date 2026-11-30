@@ -1,7 +1,7 @@
 {
   "name": "donelog-web",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.3",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -9,13 +9,17 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:e2e": "npm run build && playwright test",
+    "postinstall": "patch-package",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.0",
     "@capacitor/core": "^8.6.0",
+    "@capacitor/filesystem": "^8.1.5",
     "@capacitor/local-notifications": "^8.3.1",
     "@capacitor/preferences": "^8.0.1",
+    "@capacitor/share": "^8.0.3",
     "@fontsource/familjen-grotesk": "^5.3.0",
     "@fontsource/ibm-plex-mono": "^5.3.0",
     "@fontsource/instrument-serif": "^5.3.0",
@@ -29,13 +33,21 @@
   },
   "devDependencies": {
     "@capacitor/cli": "^8.6.0",
+    "@playwright/test": "^1.65.1",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "patch-package": "^8.0.1",
     "sharp": "^0.35.5",
     "typescript": "^5.7.2",
     "vite": "^6.0.7",
     "vite-plugin-pwa": "^1.0.0",
-    "vitest": "^3.0.0"
+    "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "workbox-build": {
+      "glob": "14.0.6",
+      "minimatch": "11.0.9"
+    }
   }
 }

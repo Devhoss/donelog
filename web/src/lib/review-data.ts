@@ -1,3 +1,4 @@
+import { DEFAULT_TIMEZONE, monthKeyInZone } from './timezone';
 import type { ReviewResult } from './types';
 
 export interface Kpis {
@@ -61,16 +62,17 @@ export function monthShort(monthKey: string): string {
   return MONTHS[idx] ?? monthKey;
 }
 
-export function currentMonthKey(now: Date = new Date()): string {
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+export function currentMonthKey(now: Date = new Date(), timezone: string = DEFAULT_TIMEZONE): string {
+  return monthKeyInZone(now, timezone) ?? '1970-01';
 }
 
-export function last12Months(now: Date = new Date()): string[] {
+export function last12Months(now: Date = new Date(), timezone: string = DEFAULT_TIMEZONE): string[] {
   const out: string[] = [];
-  const base = new Date(now.getFullYear(), now.getMonth(), 1);
+  const [year, month] = currentMonthKey(now, timezone).split('-').map(Number);
   for (let back = 11; back >= 0; back--) {
-    const d = new Date(base.getFullYear(), base.getMonth() - back, 1);
-    out.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+    const date = new Date(0);
+    date.setUTCFullYear(year, month - 1 - back, 1);
+    out.push(date.toISOString().slice(0, 7));
   }
   return out;
 }

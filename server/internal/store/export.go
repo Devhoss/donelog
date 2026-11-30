@@ -50,12 +50,12 @@ func (s *Store) ExportJSON(userID int64) (ExportResult, error) {
 	}, nil
 }
 
-func (s *Store) fmtDateTime(rfc string) string {
+func (s *Store) fmtDateTime(rfc string, loc *time.Location) string {
 	t, err := time.Parse(time.RFC3339, rfc)
 	if err != nil {
 		return rfc
 	}
-	return t.In(s.Location()).Format("2006-01-02 15:04")
+	return t.In(loc).Format("2006-01-02 15:04")
 }
 
 type mdTask struct {
@@ -83,8 +83,8 @@ func writeMDLocation(b *strings.Builder, t mdTask) {
 }
 
 func (s *Store) ExportMarkdown(userID int64, monthStr string) (string, error) {
-	loc := s.Location()
-	nowCairo := s.now()
+	loc := s.LocationForUser(userID)
+	nowCairo := s.nowForUser(userID)
 	monthStart := time.Time{}
 	titleMonth := ""
 	if strings.TrimSpace(monthStr) == "" {
@@ -118,11 +118,11 @@ func (s *Store) ExportMarkdown(userID int64, monthStr string) (string, error) {
 			}
 			switch {
 			case completedAt != "":
-				m.ts = s.fmtDateTime(completedAt)
+				m.ts = s.fmtDateTime(completedAt, loc)
 			case abandonedAt != "":
-				m.ts = s.fmtDateTime(abandonedAt)
+				m.ts = s.fmtDateTime(abandonedAt, loc)
 			default:
-				m.ts = s.fmtDateTime(updated)
+				m.ts = s.fmtDateTime(updated, loc)
 			}
 			out = append(out, m)
 		}

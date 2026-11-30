@@ -1,0 +1,359 @@
+import { expect, test, type Page } from '@playwright/test';
+
+function account() {
+  const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  return {
+    email: `${suffix}@example.com`,
+    username: `user${suffix}`.slice(0, 24),
+    password: 'test-password-123',
+  };
+}
+
+async function signUp(page: Page) {
+  const user = account();
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Create account' }).click();
+  await page.getByLabel('Email', { exact: true }).fill(user.email);
+  await page.getByLabel('Username', { exact: true }).fill(user.username);
+  await page.getByLabel('Password', { exact: true }).fill(user.password);
+  await page.getByLabel('Confirm password', { exact: true }).fill(user.password);
+  await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Quick add' })).toBeVisible();
+  return user;
+}
+
+async function accountHeaders(page: Page): Promise<Record<string, string>> {
+  const response = await page.request.get('/api/auth-state');
+  expect(response.status()).toBe(200);
+  const state = await response.json();
+  return { 'X-Donelog-Account-ID': String(state.user.id) };
+}
+
+async function seedLegacyOutbox(page: Page): Promise<void> {
+  await page.route('**/__legacy_seed', (route) => route.fulfill({
+    contentType: 'text/html',
+    body: '<!doctype html><title>Seed legacy outbox</title>',
+  }));
+  await page.goto('/__legacy_seed');
+  await page.evaluate(async () => {
+    await new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open('donelog', 1);
+      open.onupgradeneeded = () => {
+        const database = open.result;
+        database.createObjectStore('outbox', { keyPath: 'id', autoIncrement: true });
+        database.createObjectStore('meta', { keyPath: 'key' });
+        database.createObjectStore('queryCache', { keyPath: 'key' });
+      };
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const database = open.result;
+        const transaction = database.transaction('outbox', 'readwrite');
+        const outbox = transaction.objectStore('outbox');
+        outbox.add({
+          client_op_id: 'legacy-recover-create',
+          op: { type: 'create-task', input: { title: 'Recovered legacy task' } },
+          created_at: '2026-01-01T09:00:00.000Z',
+        });
+        outbox.add({
+          client_op_id: 'legacy-discard-create',
+          op: { type: 'create-task', input: { title: 'Discarded legacy task' } },
+          created_at: '2026-01-02T09:00:00.000Z',
+        });
+        transaction.oncomplete = () => { database.close(); resolve(); };
+        transaction.onerror = () => reject(transaction.error);
+      };
+    });
+  });
+  await page.unroute('**/__legacy_seed');
+}
+
+async function capture(page: Page, title: string) {
+  await page.getByRole('textbox', { name: 'Quick add' }).fill(title);
+  await page.getByRole('button', { name: 'Log it', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Quick add' })).toHaveValue('');
+}
+
+function listedTask(page: Page, title: string) {
+  return page.locator('.list').getByText(title, { exact: true });
+}
+
+test('signup and capture persist a server task', async ({ page }) => {
+  const user = await signUp(page);
+  const title = `Browser task ${Date.now()}`;
+
+  await capture(page, title);
+  await page.getByRole('button', { name: /All open/ }).click();
+
+  await expect(listedTask(page, title)).toBeVisible();
+  const me = await page.request.get('/api/me', { headers: await accountHeaders(page) });
+  expect(me.status()).toBe(200);
+  await expect(me.json()).resolves.toMatchObject({ user: { username: user.username } });
+});
+
+test('web attachment downloads send the verified account header', async ({ page }) => {
+  await signUp(page);
+  const title = `Attachment task ${Date.now()}`;
+  await capture(page, title);
+  await page.getByRole('button', { name: /All open/ }).click();
+  await listedTask(page, title).click();
+  await page.locator('#f-attachment').setInputFiles({
+    name: 'account-download.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('private attachment bytes'),
+  });
+  await expect(page.getByText('account-download.txt', { exact: true })).toBeVisible();
+
+  const headers = await accountHeaders(page);
+  const request = page.waitForRequest((item) => item.url().endsWith('/download') && item.method() === 'GET');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download', exact: true }).click();
+
+  expect((await request).headers()['x-donelog-account-id']).toBe(headers['X-Donelog-Account-ID']);
+  expect((await download).suggestedFilename()).toBe('account-download.txt');
+});
+
+test('web event stream authenticates with the verified account', async ({ page }) => {
+  const stream = page.waitForResponse((response) => new URL(response.url()).pathname === '/events');
+  await signUp(page);
+  const response = await stream;
+  const headers = await accountHeaders(page);
+
+  expect(response.status()).toBe(200);
+  expect(response.request().headers()['x-donelog-account-id']).toBe(headers['X-Donelog-Account-ID']);
+});
+
+test('quick-add time defaults to the current account time', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-26T16:42:00Z'));
+  await signUp(page);
+  const state = await page.request.get('/api/auth-state');
+  expect((await state.json()).user.timezone).toBe('UTC');
+  const expected = '16:42';
+  const time = page.getByLabel('Due time');
+  await expect(time).toHaveValue(expected);
+
+  const request = page.waitForRequest((item) => item.url().endsWith('/api/tasks') && item.method() === 'POST');
+  await page.getByRole('textbox', { name: 'Quick add' }).fill('Default timed task');
+  await page.getByRole('button', { name: 'Log it', exact: true }).click();
+  expect((await request).postDataJSON()).toMatchObject({ due_time: expected });
+  await expect(time).toHaveValue(expected);
+});
+
+test('quick-add time follows typed times and clock overrides', async ({ page }) => {
+  await signUp(page);
+  const input = page.getByRole('textbox', { name: 'Quick add' });
+  const time = page.getByLabel('Due time');
+
+  await input.fill('Call dentist tomorrow 14:35');
+  await expect(time).toHaveValue('14:35');
+  await time.fill('18:20');
+  await expect(time).toHaveValue('18:20');
+
+  const request = page.waitForRequest((item) => item.url().endsWith('/api/tasks') && item.method() === 'POST');
+  await page.getByRole('button', { name: 'Log it', exact: true }).click();
+  expect((await request).postDataJSON()).toMatchObject({ due_time: '18:20' });
+});
+
+test('quick-add reminder clock follows a typed reminder time and manual edits', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-11-28T01:24:00Z'));
+  await signUp(page);
+  const input = page.getByRole('textbox', { name: 'Quick add' });
+  const time = page.getByLabel('Due time');
+  const clockPill = page.locator('.cap-meta .pill.time');
+
+  await input.fill('Call family Sunday remind 11am');
+  await expect(time).toHaveValue('11:00');
+  await expect(clockPill).toHaveText('11:00');
+  await time.fill('12:15');
+  await expect(clockPill).toHaveText('12:15');
+
+  const expectedReminder = '2026-11-29T12:15:00.000Z';
+  const request = page.waitForRequest((item) => item.url().endsWith('/api/tasks') && item.method() === 'POST');
+  await page.getByRole('button', { name: 'Log it', exact: true }).click();
+  expect((await request).postDataJSON()).toMatchObject({
+    due_at: '2026-11-29',
+    due_time: '12:15',
+    remind_at: expectedReminder,
+    reminder_enabled: true,
+  });
+});
+
+test('long quick-add drafts keep the final line inside the editor', async ({ page }) => {
+  await page.setViewportSize({ width: 411, height: 914 });
+  await signUp(page);
+  const input = page.getByRole('textbox', { name: 'Quick add' });
+  await input.fill('Can we get the Adhan notification on wearables like Huawei Band, Apple Watch, or Samsung');
+
+  await expect.poll(() => input.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
+  await expect.poll(() => page.evaluate(() => {
+    const textarea = document.querySelector<HTMLTextAreaElement>('#capture-input')!;
+    const overlay = document.querySelector<HTMLElement>('.cap-hl')!;
+    const range = document.createRange();
+    range.selectNodeContents(overlay);
+    const lines = Array.from(range.getClientRects());
+    const finalLine = lines[lines.length - 1];
+    const overlayBounds = overlay.getBoundingClientRect();
+    return {
+      heightDelta: textarea.clientHeight - overlay.clientHeight,
+      scrollDelta: textarea.scrollTop - overlay.scrollTop,
+      finalLineClipped: finalLine.bottom > overlayBounds.bottom + 0.5,
+    };
+  })).toEqual({ heightDelta: 0, scrollDelta: 0, finalLineClipped: false });
+});
+
+test('Reset clears local state without deleting the server task', async ({ page }) => {
+  await signUp(page);
+  const title = `Reset survivor ${Date.now()}`;
+  await capture(page, title);
+
+  await page.getByRole('button', { name: 'Reset', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Quick add' })).toBeVisible();
+  await page.getByRole('button', { name: /All open/ }).click();
+
+  await expect(listedTask(page, title)).toBeVisible();
+});
+
+test('failed logout keeps the signed-in session', async ({ page }) => {
+  const user = await signUp(page);
+  await page.route('**/api/logout', (route) => route.fulfill({
+    status: 503,
+    contentType: 'application/json',
+    body: JSON.stringify({ error: 'temporarily unavailable' }),
+  }));
+
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Log out', exact: true }).click();
+  await page.getByRole('button', { name: 'Yes, log out', exact: true }).click();
+
+  await expect(page.getByText('Could not sign out', { exact: true })).toBeVisible();
+  const me = await page.request.get('/api/me', { headers: await accountHeaders(page) });
+  expect(me.status()).toBe(200);
+  await expect(me.json()).resolves.toMatchObject({ user: { username: user.username } });
+});
+
+test('offline capture replays after connectivity returns', async ({ page, context }) => {
+  await signUp(page);
+  const title = `Offline replay ${Date.now()}`;
+
+  await context.setOffline(true);
+  await capture(page, title);
+  await expect(page.getByText('Offline — queued, will sync.', { exact: true })).toBeVisible();
+  await context.setOffline(false);
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Quick add' })).toBeVisible();
+  await page.getByRole('button', { name: /All open/ }).click();
+
+  await expect(listedTask(page, title)).toBeVisible({ timeout: 15_000 });
+});
+
+test('offline capture resets quick-add controls for the next task', async ({ page, context }) => {
+  await page.clock.setFixedTime(new Date('2026-11-26T16:42:00Z'));
+  await page.setViewportSize({ width: 411, height: 914 });
+  await signUp(page);
+  const input = page.getByRole('textbox', { name: 'Quick add' });
+  const flag = page.getByRole('button', { name: 'Flag', exact: true });
+  const remind = page.getByRole('button', { name: 'Remind', exact: true });
+  const time = page.getByLabel('Due time');
+  const initialHeight = await input.evaluate((el) => getComputedStyle(el).height);
+  const expectReset = async () => {
+    await expect(input).toHaveValue('');
+    expect.soft({
+      height: await input.evaluate((el) => getComputedStyle(el).height),
+      flag: await flag.getAttribute('aria-pressed'),
+      remind: await remind.getAttribute('aria-pressed'),
+      time: await time.inputValue(),
+    }).toEqual({ height: initialHeight, flag: 'false', remind: 'false', time: '16:42' });
+  };
+
+  await context.setOffline(true);
+  await flag.click();
+  await remind.click();
+  await time.fill('09:17');
+  await input.fill('A long offline task title that wraps onto several lines so its composer grows before it is queued');
+  await expect(flag).toHaveAttribute('aria-pressed', 'true');
+  await expect(remind).toHaveAttribute('aria-pressed', 'true');
+  await expect(time).toHaveValue('09:17');
+  expect(await input.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(Number.parseFloat(initialHeight));
+
+  await page.getByRole('button', { name: 'Log it', exact: true }).click();
+  await expect(page.getByText('Offline — queued, will sync.', { exact: true })).toBeVisible();
+  await expectReset();
+
+  await input.fill('Second offline task');
+  await page.getByRole('button', { name: 'Log it', exact: true }).click();
+  await expect(page.getByText('Offline — queued, will sync.', { exact: true })).toBeVisible();
+  await expectReset();
+});
+
+test('legacy offline changes keep contents hidden and recover only explicitly transferred work', async ({ page }) => {
+  await seedLegacyOutbox(page);
+  await signUp(page);
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Settings', exact: true }).click();
+
+  const heading = page.getByRole('heading', { name: 'Older offline changes' });
+  await expect(heading).toBeVisible();
+  await expect(page.getByText(/contents stay hidden/i)).toBeVisible();
+  await expect(page.getByText(/Create “Recovered legacy task”/)).toHaveCount(0);
+  await expect(page.getByText(/Create “Discarded legacy task”/)).toHaveCount(0);
+  await page.getByRole('checkbox', { name: 'Select change 1' }).check();
+  await page.getByRole('button', { name: 'Recover selected' }).click();
+  const confirmation = page.getByRole('alertdialog', { name: 'Confirm recover' });
+  await expect(confirmation).toBeVisible();
+  await confirmation.getByRole('button', { name: 'Yes, recover' }).click();
+
+  await expect(page.getByText(/Create “Recovered legacy task”/)).toHaveCount(0);
+  await expect(page.getByText(/Create “Discarded legacy task”/)).toHaveCount(0);
+  const headers = await accountHeaders(page);
+  await expect.poll(async () => {
+    const response = await page.request.get('/api/tasks?view=all', { headers });
+    const body = await response.json();
+    return body.tasks.map((task: { title: string }) => task.title);
+  }).toContain('Recovered legacy task');
+
+  await page.getByRole('checkbox', { name: 'Select change 2' }).check();
+  await page.getByRole('button', { name: 'Discard selected' }).click();
+  const discardConfirmation = page.getByRole('alertdialog', { name: 'Confirm discard' });
+  await expect(discardConfirmation).toBeVisible();
+  await discardConfirmation.getByRole('button', { name: 'Yes, discard' }).click();
+  await expect(heading).toHaveCount(0);
+
+  const response = await page.request.get('/api/tasks?view=all', { headers });
+  const body = await response.json();
+  expect(body.tasks.map((task: { title: string }) => task.title)).not.toContain('Discarded legacy task');
+});
+
+test('legacy offline changes stay locked when account verification mismatches', async ({ page }) => {
+  await seedLegacyOutbox(page);
+  await signUp(page);
+  await page.route('**/api/me', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ user: { id: 999999, username: 'another-account' } }),
+  }));
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Settings', exact: true }).click();
+
+  await expect(page.getByRole('heading', { name: 'Older offline changes' })).toBeVisible();
+  await expect(page.getByText(/could not verify this account/i)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Recover selected' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Discard selected' })).toHaveCount(0);
+  await expect(page.getByText(/Create “Recovered legacy task”/)).toHaveCount(0);
+  await expect(page.getByText(/Create “Discarded legacy task”/)).toHaveCount(0);
+});
+
+test('logging out in one tab clears another tab without restoring stale data', async ({ page, context }) => {
+  await signUp(page);
+  const other = await context.newPage();
+  await other.goto('/');
+  await expect(other.getByRole('textbox', { name: 'Quick add' })).toBeVisible();
+
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Log out', exact: true }).click();
+  await page.getByRole('button', { name: 'Yes, log out', exact: true }).click();
+
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  await expect(other.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  await expect(other.getByRole('textbox', { name: 'Quick add' })).toHaveCount(0);
+  await other.reload();
+  await expect(other.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
+  await expect(other.getByRole('textbox', { name: 'Quick add' })).toHaveCount(0);
+  await other.close();
+});

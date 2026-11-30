@@ -45,21 +45,7 @@ func resolveLocation(location, locationURL *string) (*string, *string) {
 	return loc, locURL
 }
 
-var Cairo *time.Location
-
-func init() {
-	loc, err := time.LoadLocation("Africa/Cairo")
-	if err != nil {
-		loc = time.UTC
-	}
-	Cairo = loc
-}
-
-func NowCairo() time.Time { return time.Now().In(Cairo) }
-
 func fmtTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
-
-func todayCairo() string { return NowCairo().Format("2006-01-02") }
 
 type Task struct {
 	ID                 int64   `json:"id"`
@@ -114,11 +100,12 @@ type Activity struct {
 }
 
 type ChangesResult struct {
-	Since      int64      `json:"since"`
-	Seq        int64      `json:"seq"`
-	Tasks      []Task     `json:"tasks"`
-	Activity   []Activity `json:"activity"`
-	Categories []Category `json:"categories"`
+	Since      int64           `json:"since"`
+	Seq        int64           `json:"seq"`
+	Tasks      []Task          `json:"tasks"`
+	Activity   []Activity      `json:"activity"`
+	Categories []Category      `json:"categories"`
+	Settings   *PublicSettings `json:"settings,omitempty"`
 }
 
 type CreateInput struct {
@@ -131,6 +118,7 @@ type CreateInput struct {
 	DueAt              *string
 	DueTime            *string
 	Recurrence         string
+	RecurrenceAnchor   *string
 	RemindAt           *string
 	ReminderEnabled    *bool
 	ReminderOffsetDays *int
@@ -304,11 +292,19 @@ func (s *Store) CreateTask(in CreateInput) (Task, bool, error) {
 	if !validRecurrence(recurrence) {
 		return Task{}, false, fmt.Errorf("%w: invalid recurrence", ErrBadRequest)
 	}
+	recurrenceAnchor := ""
+	if in.RecurrenceAnchor != nil {
+		recurrenceAnchor = *in.RecurrenceAnchor
+	}
+	if !validAnchor(recurrenceAnchor) {
+		return Task{}, false, fmt.Errorf("%w: invalid recurrence_anchor", ErrBadRequest)
+	}
 	if in.DueTime != nil && !validateDueTime(*in.DueTime) {
 		return Task{}, false, fmt.Errorf("%w: invalid due_time", ErrBadRequest)
 	}
-	now := s.now()
+	now := s.nowForUser(in.UserID)
 	nowStr := fmtTime(now)
+	userLoc := now.Location()
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return Task{}, false, err
@@ -365,7 +361,7 @@ func (s *Store) CreateTask(in CreateInput) (Task, bool, error) {
 	if in.ReminderEnabled != nil && *in.ReminderEnabled {
 		reminderInt = 1
 		if remindAt == nil && in.DueAt != nil && *in.DueAt != "" {
-			day, err := time.ParseInLocation("2006-01-02", *in.DueAt, s.Location())
+			day, err := time.ParseInLocation("2006-01-02", *in.DueAt, userLoc)
 			if err == nil {
 				day = day.AddDate(0, 0, -offsetDays)
 				tm := "09:00"
@@ -376,15 +372,15 @@ func (s *Store) CreateTask(in CreateInput) (Task, bool, error) {
 				if len(parts) == 2 {
 					h, _ := strconv.Atoi(parts[0])
 					mm, _ := strconv.Atoi(parts[1])
-					v := time.Date(day.Year(), day.Month(), day.Day(), h, mm, 0, 0, s.Location()).UTC().Format(time.RFC3339)
+					v := wallTimeInLocation(day, h, mm, userLoc).UTC().Format(time.RFC3339)
 					remindAt = &v
 				}
 			}
 		}
 	}
 	loc, locURL := resolveLocation(in.Location, in.LocationURL)
-	res, err := tx.Exec(`INSERT INTO tasks(user_id,client_op_id,title,category_id,status,notes,priority,due_at,due_time,recurrence,instance_date,remind_at,reminder_enabled,reminder_offset_days,seq,created_at,updated_at,location,location_url) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		in.UserID, nullStr(in.ClientOpID), title, in.CategoryID, "open", in.Notes, priority, in.DueAt, in.DueTime, recurrence, instanceDate, remindAt, reminderInt, offsetDays, seq, nowStr, nowStr, loc, locURL)
+	res, err := tx.Exec(`INSERT INTO tasks(user_id,client_op_id,title,category_id,status,notes,priority,due_at,due_time,recurrence,recurrence_anchor,instance_date,remind_at,reminder_enabled,reminder_offset_days,seq,created_at,updated_at,location,location_url) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		in.UserID, nullStr(in.ClientOpID), title, in.CategoryID, "open", in.Notes, priority, in.DueAt, in.DueTime, recurrence, nullStr(recurrenceAnchor), instanceDate, remindAt, reminderInt, offsetDays, seq, nowStr, nowStr, loc, locURL)
 	if err != nil {
 		return Task{}, false, err
 	}
@@ -429,7 +425,7 @@ func (s *Store) ListTasks(userID int64, view string) ([]Task, error) {
 	case "", "all":
 		rows, err = s.DB.Query(`SELECT `+taskColumns+` FROM tasks WHERE user_id=? ORDER BY seq ASC, id ASC`, userID)
 	case "today":
-		today := s.now().Format("2006-01-02")
+		today := s.nowForUser(userID).Format("2006-01-02")
 		rows, err = s.DB.Query(`SELECT `+taskColumns+` FROM tasks WHERE user_id=? AND status IN ('open','deferred') AND due_at IS NOT NULL AND due_at <= ? ORDER BY CASE WHEN priority='flag' THEN 0 ELSE 1 END, due_at ASC, id ASC`, userID, today)
 	case "done":
 		rows, err = s.DB.Query(`SELECT `+taskColumns+` FROM tasks WHERE user_id=? AND status='done' ORDER BY completed_at DESC, id DESC`, userID)
@@ -478,8 +474,9 @@ func (s *Store) ListCategories(userID int64) ([]Category, error) {
 func validAnchor(a string) bool { return a == "" || a == "fixed" || a == "completion" }
 
 func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
-	now := s.now()
+	now := s.nowForUser(in.UserID)
 	nowStr := fmtTime(now)
+	loc := now.Location()
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return Task{}, err
@@ -608,7 +605,7 @@ func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
 		cur.LocationURL = &v
 	}
 	if cur.ReminderEnabled && cur.RemindAt == nil && cur.DueAt != nil && *cur.DueAt != "" {
-		day, err := time.ParseInLocation("2006-01-02", *cur.DueAt, s.Location())
+		day, err := time.ParseInLocation("2006-01-02", *cur.DueAt, loc)
 		if err == nil {
 			day = day.AddDate(0, 0, -cur.ReminderOffsetDays)
 			tm := "09:00"
@@ -619,7 +616,7 @@ func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
 			if len(parts) == 2 {
 				h, _ := strconv.Atoi(parts[0])
 				mm, _ := strconv.Atoi(parts[1])
-				v := time.Date(day.Year(), day.Month(), day.Day(), h, mm, 0, 0, s.Location()).UTC().Format(time.RFC3339)
+				v := wallTimeInLocation(day, h, mm, loc).UTC().Format(time.RFC3339)
 				cur.RemindAt = &v
 			}
 		}
@@ -649,7 +646,9 @@ func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
 }
 
 func (s *Store) nextInstanceDate(t Task, now time.Time) (string, bool) {
-	loc := s.Location()
+	// now is already in the owner's location; querying the DB here would
+	// deadlock when called with the task transition transaction open.
+	loc := now.Location()
 	if t.Recurrence == "none" || t.SeriesStoppedAt != nil {
 		return "", false
 	}
@@ -692,6 +691,7 @@ func (s *Store) nextInstanceDate(t Task, now time.Time) (string, bool) {
 }
 
 func (s *Store) spawnNext(tx *sql.Tx, cur Task, now time.Time, nowStr string) (int64, error) {
+	loc := now.Location()
 	rootID := cur.ID
 	if cur.InstanceOfID != nil {
 		rootID = *cur.InstanceOfID
@@ -720,7 +720,7 @@ func (s *Store) spawnNext(tx *sql.Tx, cur Task, now time.Time, nowStr string) (i
 	spawnReminder := 0
 	if cur.ReminderEnabled {
 		spawnReminder = 1
-		if day, derr := time.ParseInLocation("2006-01-02", nextStr, s.Location()); derr == nil {
+		if day, derr := time.ParseInLocation("2006-01-02", nextStr, loc); derr == nil {
 			day = day.AddDate(0, 0, -cur.ReminderOffsetDays)
 			tm := "09:00"
 			if cur.DueTime != nil && *cur.DueTime != "" {
@@ -730,7 +730,7 @@ func (s *Store) spawnNext(tx *sql.Tx, cur Task, now time.Time, nowStr string) (i
 			if len(parts) == 2 {
 				h, _ := strconv.Atoi(parts[0])
 				mm, _ := strconv.Atoi(parts[1])
-				v := time.Date(day.Year(), day.Month(), day.Day(), h, mm, 0, 0, s.Location()).UTC().Format(time.RFC3339)
+				v := wallTimeInLocation(day, h, mm, loc).UTC().Format(time.RFC3339)
 				spawnRemind = &v
 			}
 		}
@@ -754,7 +754,7 @@ func (s *Store) Transition(id int64, in TransitionInput) (Task, error) {
 	if in.Action == "defer" && strings.TrimSpace(in.DeferredUntil) == "" {
 		return Task{}, fmt.Errorf("%w: deferred_until required", ErrBadRequest)
 	}
-	now := s.now()
+	now := s.nowForUser(in.UserID)
 	nowStr := fmtTime(now)
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -947,7 +947,20 @@ func (s *Store) Changes(userID, since int64) (ChangesResult, error) {
 		c.Archived = archived == 1
 		res.Categories = append(res.Categories, c)
 	}
-	return res, crows.Err()
+	if err := crows.Err(); err != nil {
+		return res, err
+	}
+	crows.Close()
+
+	row := s.DB.QueryRow(`SELECT `+userSettingsColumns+` FROM user_settings WHERE user_id=? AND seq>?`, userID, since)
+	st, err := scanSettings(row)
+	if err == nil {
+		settings := st.Public()
+		res.Settings = &settings
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return res, err
+	}
+	return res, nil
 }
 
 func (s *Store) CurrentSeq() (int64, error) {
@@ -981,6 +994,21 @@ func (s *Store) CreateSessionWithKind(tokenHash string, userID int64, expires ti
 	_, err := s.DB.Exec(`INSERT INTO sessions(token_hash,user_id,created_at,expires_at,kind,device_label,last_used_at) VALUES(?,?,?,?,?,?,?)`,
 		tokenHash, userID, nowStr, fmtTime(expires.UTC()), kind, deviceLabel, nowStr)
 	return err
+}
+
+func (s *Store) CreateSessionWithKindIfPasswordHashMatches(tokenHash string, userID int64, passwordHash string, expires time.Time, kind, deviceLabel string) (bool, error) {
+	nowStr := fmtTime(s.now())
+	res, err := s.DB.Exec(`INSERT INTO sessions(token_hash,user_id,created_at,expires_at,kind,device_label,last_used_at)
+		SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND password_hash=?)`,
+		tokenHash, userID, nowStr, fmtTime(expires.UTC()), kind, deviceLabel, nowStr, userID, passwordHash)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
 }
 
 func (s *Store) sessionInfo(tokenHash string) (SessionInfo, bool) {

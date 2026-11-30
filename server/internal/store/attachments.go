@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,7 +123,10 @@ func (s *Store) CreateAttachment(userID int64, taskID *int64, filename, contentT
 	if err != nil {
 		return Attachment{}, err
 	}
-	id, _ := res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Attachment{}, err
+	}
 	bucket := "unattached"
 	if taskID != nil {
 		bucket = fmt.Sprintf("%d", *taskID)
@@ -137,15 +141,14 @@ func (s *Store) CreateAttachment(userID int64, taskID *int64, filename, contentT
 	if err != nil {
 		return Attachment{}, err
 	}
-	if err := tx.Commit(); err != nil {
-		return Attachment{}, err
-	}
 	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
-		_, _ = s.DB.Exec(`DELETE FROM attachments WHERE id=? AND user_id=?`, id, userID)
 		return Attachment{}, err
 	}
 	if err := os.WriteFile(absPath, data, 0o644); err != nil {
-		_, _ = s.DB.Exec(`DELETE FROM attachments WHERE id=? AND user_id=?`, id, userID)
+		_ = os.Remove(absPath)
+		return Attachment{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return Attachment{}, err
 	}
 	s.notify(seq)
@@ -181,6 +184,31 @@ func (s *Store) ListAttachmentsForTask(userID, taskID int64) ([]Attachment, erro
 	return out, rows.Err()
 }
 
+func copyAttachmentFile(source, destination string) error {
+	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(destination)
+		if copyErr != nil {
+			return copyErr
+		}
+		return closeErr
+	}
+	return nil
+}
+
 func (s *Store) AttachToTask(userID, attachmentID int64, taskID *int64) (Attachment, error) {
 	att, err := s.GetAttachment(userID, attachmentID)
 	if err != nil {
@@ -191,28 +219,7 @@ func (s *Store) AttachToTask(userID, attachmentID int64, taskID *int64) (Attachm
 			return Attachment{}, err
 		}
 	}
-	seq, err := func() (int64, error) {
-		tx, err := s.DB.Begin()
-		if err != nil {
-			return 0, err
-		}
-		defer tx.Rollback()
-		v, err := nextSeq(tx)
-		if err != nil {
-			return 0, err
-		}
-		if _, err := tx.Exec(`UPDATE attachments SET task_id=?,seq=? WHERE id=? AND user_id=?`, taskID, v, attachmentID, userID); err != nil {
-			return 0, err
-		}
-		if err := tx.Commit(); err != nil {
-			return 0, err
-		}
-		return v, nil
-	}()
-	if err != nil {
-		return Attachment{}, err
-	}
-	updated, err := s.GetAttachment(userID, attachmentID)
+	oldPath, err := s.AttachmentFilePath(att)
 	if err != nil {
 		return Attachment{}, err
 	}
@@ -220,14 +227,53 @@ func (s *Store) AttachToTask(userID, attachmentID int64, taskID *int64) (Attachm
 	if taskID != nil {
 		bucket = fmt.Sprintf("%d", *taskID)
 	}
-	newPath := filepath.Join(s.uploadsRoot(), bucket, fmt.Sprintf("%d-%s", updated.ID, updated.Filename))
-	if att.StoragePath != "" && newPath != att.StoragePath {
-		if err := os.MkdirAll(filepath.Dir(newPath), 0o755); err == nil {
-			if err := os.Rename(att.StoragePath, newPath); err == nil {
-				_, _ = s.DB.Exec(`UPDATE attachments SET storage_path=? WHERE id=? AND user_id=?`, newPath, attachmentID, userID)
-				updated.StoragePath = newPath
-			}
+	newPath, err := s.AttachmentFilePath(Attachment{StoragePath: filepath.Join(s.uploadsRoot(), bucket, fmt.Sprintf("%d-%s", att.ID, att.Filename))})
+	if err != nil {
+		return Attachment{}, err
+	}
+	copied := oldPath != newPath
+	if copied {
+		if err := copyAttachmentFile(oldPath, newPath); err != nil {
+			return Attachment{}, err
 		}
+	}
+	removeDestination := copied
+	defer func() {
+		if removeDestination {
+			_ = os.Remove(newPath)
+		}
+	}()
+
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return Attachment{}, err
+	}
+	defer tx.Rollback()
+	seq, err := nextSeq(tx)
+	if err != nil {
+		return Attachment{}, err
+	}
+	res, err := tx.Exec(`UPDATE attachments SET task_id=?,seq=?,storage_path=? WHERE id=? AND user_id=?`, taskID, seq, newPath, attachmentID, userID)
+	if err != nil {
+		return Attachment{}, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Attachment{}, err
+	}
+	if n == 0 {
+		return Attachment{}, ErrNotFound
+	}
+	updated, err := scanAttachment(tx.QueryRow(`SELECT `+attachmentColumns+` FROM attachments WHERE id=? AND user_id=?`, attachmentID, userID))
+	if err != nil {
+		return Attachment{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Attachment{}, err
+	}
+	removeDestination = false
+	if copied {
+		_ = os.Remove(oldPath)
 	}
 	s.notify(seq)
 	return updated, nil

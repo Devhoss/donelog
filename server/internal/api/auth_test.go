@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
 
 	"donelog/internal/db"
 	"donelog/internal/store"
@@ -67,7 +69,7 @@ func TestSignupCreatesUserSessionAndMe(t *testing.T) {
 		t.Fatal("no session cookie on signup")
 	}
 	user := decodeUser(t, resp)
-	if user.ID == 0 || user.Username != "alice_1" || user.Email != "a@example.com" || user.Timezone != "Africa/Cairo" {
+	if user.ID == 0 || user.Username != "alice_1" || user.Email != "a@example.com" || user.Timezone != "UTC" {
 		t.Fatalf("bad user %+v", user)
 	}
 	meResp, err := env.do("GET", "/api/me", nil, ck)
@@ -87,6 +89,54 @@ func TestSignupCreatesUserSessionAndMe(t *testing.T) {
 	}
 	if settingsCount != 1 {
 		t.Fatalf("user_settings row not created for user %d (count=%d)", user.ID, settingsCount)
+	}
+}
+
+func TestWebIdentityHeaderRejectsAnotherAccount(t *testing.T) {
+	env := setup(t)
+	meResp, err := env.do("GET", "/api/me", nil, env.cookie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := decodeUser(t, meResp)
+
+	resp, err := env.do("POST", "/api/signup", map[string]string{"email": "b@example.com", "username": "bob_1", "password": "password123"}, " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 201 {
+		resp.Body.Close()
+		t.Fatalf("second signup status %d", resp.StatusCode)
+	}
+	otherUser := decodeUser(t, resp)
+	otherCookie := cookieOf(resp)
+	if otherCookie == "" {
+		t.Fatal("no second session cookie")
+	}
+
+	cases := []struct {
+		name    string
+		headers map[string]string
+		want    int
+	}{
+		{name: "missing", headers: map[string]string{}, want: http.StatusUnauthorized},
+		{name: "malformed", headers: map[string]string{"X-Donelog-Account-ID": "not-an-account"}, want: http.StatusUnauthorized},
+		{name: "zero", headers: map[string]string{"X-Donelog-Account-ID": "0"}, want: http.StatusUnauthorized},
+		{name: "negative", headers: map[string]string{"X-Donelog-Account-ID": "-1"}, want: http.StatusUnauthorized},
+		{name: "mismatched", headers: map[string]string{"X-Donelog-Account-ID": strconv.FormatInt(user.ID, 10)}, want: http.StatusUnauthorized},
+		{name: "matching", headers: map[string]string{"X-Donelog-Account-ID": strconv.FormatInt(otherUser.ID, 10)}, want: http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp, err := env.doHeaders("GET", "/api/tasks", nil, otherCookie, tc.headers)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != tc.want {
+				t.Fatalf("web identity status %d, want %d", resp.StatusCode, tc.want)
+			}
+		})
 	}
 }
 
@@ -154,6 +204,29 @@ func TestLoginByEmailAndUsernameAndWrongPassword(t *testing.T) {
 	resp2.Body.Close()
 	if resp2.StatusCode != 401 {
 		t.Fatalf("unknown user status %d want 401", resp2.StatusCode)
+	}
+}
+
+func TestLoginUnknownUserPerformsComparablePasswordWork(t *testing.T) {
+	env := setup(t)
+	attempt := func(identifier string) time.Duration {
+		t.Helper()
+		start := time.Now()
+		resp, err := env.do("POST", "/api/login", map[string]string{"identifier": identifier, "password": "wrong-password"}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("login by %q status %d want 401", identifier, resp.StatusCode)
+		}
+		return time.Since(start)
+	}
+
+	unknown := attempt("nobody@example.com")
+	known := attempt("test@example.com")
+	if unknown < known/3 {
+		t.Fatalf("unknown-user login %v was much faster than known-user login %v", unknown, known)
 	}
 }
 

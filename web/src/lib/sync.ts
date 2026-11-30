@@ -1,9 +1,12 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { api, ApiError } from './api';
+import { api, ApiError, captureAuth, isAuthCurrent } from './api';
 import { openEventStream } from './events';
-import { getLastSeq, listOutbox, removeOutbox, setLastSeq, enqueueOutbox } from './db';
+import { getLastSeq, listOutbox, removeOutbox } from './db';
+import { currentOfflineScope } from './offline';
 import type { Task, TaskView } from './types';
-import { schedulePersist } from './query';
+import { persistCacheAndSeq, schedulePersist } from './query';
+import { normalizeSettings, type LiveSettings } from './settings-api';
+import { resolveTimezone, todayInZone } from './timezone';
 
 export const lastSynced = { at: null as string | null, listeners: new Set<() => void>() };
 
@@ -12,40 +15,36 @@ export function markSynced(): void {
   lastSynced.listeners.forEach((fn) => fn());
 }
 
-function todayStr(): string {
-  const p = (n: number) => String(n).padStart(2, '0');
-  const d = new Date();
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-function belongs(status: Task['status'], dueAt: string | undefined, view: TaskView): boolean {
+function belongs(status: Task['status'], dueAt: string | undefined, view: TaskView, today: string): boolean {
   if (view === 'all') return true;
   if (view === 'done') return status === 'done';
   if (view === 'open') return status === 'open';
-  if (view === 'today') return (status === 'open' || status === 'deferred') && !!dueAt && dueAt <= todayStr();
+  if (view === 'today') return (status === 'open' || status === 'deferred') && !!dueAt && dueAt <= today;
   return false;
 }
 
-export function applyDelta(client: QueryClient, delta: { tasks: Task[]; categories: any[]; activity: any[] }): void {
+export function applyDelta(client: QueryClient, delta: { tasks: Task[]; categories: any[]; activity: any[]; settings?: unknown }): void {
+  const settings = delta.settings != null ? normalizeSettings(delta.settings) : client.getQueryData<LiveSettings>(['settings']);
+  if (delta.settings != null) client.setQueryData(['settings'], settings);
+  const today = todayInZone(new Date(), resolveTimezone(settings?.timezone));
   const tasks = delta.tasks ?? [];
-  if (tasks.length) {
-    const views: TaskView[] = ['today', 'all', 'done', 'open'];
-    for (const view of views) {
-      const key = ['tasks', view];
-      const old = client.getQueryData<Task[]>(key);
-      if (!old) continue;
-      let next = [...old];
-      for (const t of tasks) {
-        const ix = next.findIndex((x) => x.id === t.id);
-        if (belongs(t.status, t.due_at ?? undefined, view)) {
-          if (ix >= 0) next[ix] = t;
-          else next.push(t);
-        } else if (ix >= 0) {
-          next.splice(ix, 1);
-        }
+  const views: TaskView[] = ['all', 'done', 'open', 'today'];
+  for (const view of views) {
+    const key = ['tasks', view];
+    const old = client.getQueryData<Task[]>(key);
+    if (!old) continue;
+    const source = view === 'today' ? client.getQueryData<Task[]>(['tasks', 'all']) ?? old : old;
+    let next = view === 'today' ? source.filter((task) => belongs(task.status, task.due_at ?? undefined, view, today)) : [...source];
+    for (const t of tasks) {
+      const ix = next.findIndex((x) => x.id === t.id);
+      if (belongs(t.status, t.due_at ?? undefined, view, today)) {
+        if (ix >= 0) next[ix] = t;
+        else next.push(t);
+      } else if (ix >= 0) {
+        next.splice(ix, 1);
       }
-      client.setQueryData(key, next);
     }
+    client.setQueryData(key, next);
   }
   if ((delta.categories ?? []).length) {
     client.setQueryData(['categories'], (old: any) => {
@@ -65,50 +64,85 @@ export function applyDelta(client: QueryClient, delta: { tasks: Task[]; categori
   }
 }
 
-export async function replayOutbox(client: QueryClient): Promise<void> {
-  const entries = await listOutbox();
-  for (const e of entries) {
+export async function replayOutbox(client: QueryClient): Promise<boolean> {
+  const scope = currentOfflineScope();
+  if (!scope) return false;
+  const auth = captureAuth();
+  const isCurrent = () => currentOfflineScope() === scope && isAuthCurrent(auth);
+  if (!auth.native) {
+    const separator = scope.lastIndexOf('|id:');
+    const account = separator >= 0 ? Number(scope.slice(separator + 4)) : 0;
+    if (!Number.isSafeInteger(account) || account <= 0 || account !== auth.webAccountId) return false;
     try {
-      const op = e.op as any;
+      const me = await api.getMe();
+      if (!isCurrent() || Number(me.user?.id) !== account) return false;
+    } catch {
+      return false;
+    }
+  }
+  const entries = await listOutbox(scope);
+  if (!isCurrent()) return false;
+  for (const e of entries) {
+    if (!isCurrent()) return false;
+    try {
+      const op = e.op;
       if (op.type === 'create-task') {
         await api.createTask(op.input as any);
       } else if (op.type === 'transition') {
-        const fn = { complete: api.complete, abandon: api.abandon, defer: api.defer, reopen: api.reopen, skip: api.skip } as any;
-        await fn[op.action](op.taskId, op.payload?.reason ?? op.payload?.deferred_until ?? undefined, e.client_op_id);
+        if (op.action === 'complete') await api.complete(op.taskId, e.client_op_id);
+        else if (op.action === 'abandon') await api.abandon(op.taskId, op.payload.reason as string, e.client_op_id);
+        else if (op.action === 'defer') await api.defer(op.taskId, op.payload.deferred_until as string, e.client_op_id);
+        else if (op.action === 'reopen') await api.reopen(op.taskId, e.client_op_id);
+        else if (op.action === 'skip') await api.skip(op.taskId, e.client_op_id);
+        else return false;
       } else if (op.type === 'patch') {
         await api.updateTask(op.taskId, op.payload as any);
+      } else if (op.type === 'reminder-ack') {
+        await api.ackReminder(op.taskId, op.remindAt, e.client_op_id);
+      } else {
+        return false;
       }
-      await removeOutbox(e.id!);
+      if (!isCurrent()) return false;
+      await removeOutbox(e.id!, scope);
+      if (!isCurrent()) return false;
     } catch (err) {
+      if (!isCurrent()) return false;
       if (err instanceof ApiError) {
-        if (err.status === 401) return;
-        if (err.status >= 400 && err.status < 500) {
-          await removeOutbox(e.id!);
-          continue;
-        }
+        if (err.status === 401) return false;
+        if (err.status >= 400 && err.status < 500) continue;
       }
-      return;
+      return false;
     }
-    void client;
   }
+  void client;
   markSynced();
+  return true;
 }
 
-let syncing: Promise<void> | null = null;
+let syncing: { scope: string | null; generation: number; promise: Promise<void> } | null = null;
 
 export function syncNow(client: QueryClient): Promise<void> {
-  if (syncing) return syncing;
-  syncing = (async () => {
+  const scope = currentOfflineScope();
+  const generation = captureAuth().generation;
+  const isCurrent = () => currentOfflineScope() === scope && captureAuth().generation === generation;
+  if (syncing?.scope === scope && syncing.generation === generation) return syncing.promise;
+
+  let promise!: Promise<void>;
+  promise = (async () => {
     try {
-      await replayOutbox(client);
-    } catch {
-      return;
-    }
-    try {
-      const since = await getLastSeq();
+      if (!scope || !isCurrent()) return;
+      if (!(await replayOutbox(client)) || !isCurrent()) return;
+      const since = await getLastSeq(scope);
+      if (!isCurrent()) return;
       const delta = await api.getChanges(since);
+      if (!isCurrent()) return;
       applyDelta(client, delta);
-      if (delta.seq) await setLastSeq(delta.seq);
+      if (delta.seq && !(await persistCacheAndSeq(client, scope, delta.seq))) {
+        if (!isCurrent()) return;
+        schedulePersist(client);
+        return;
+      }
+      if (!isCurrent()) return;
       markSynced();
       schedulePersist(client);
       void client.invalidateQueries({ queryKey: ['activity'] });
@@ -116,9 +150,10 @@ export function syncNow(client: QueryClient): Promise<void> {
       if (err instanceof ApiError && err.status === 401) return;
     }
   })().finally(() => {
-    syncing = null;
+    if (syncing?.promise === promise) syncing = null;
   });
-  return syncing;
+  syncing = { scope, generation, promise };
+  return promise;
 }
 
 export function startSync(client: QueryClient): () => void {
@@ -146,8 +181,4 @@ export function startSync(client: QueryClient): () => void {
     window.removeEventListener('online', onOnline);
     unsub();
   };
-}
-
-export function enqueueAndReplay(op: any, clientOpId: string): Promise<number> {
-  return enqueueOutbox(op, clientOpId);
 }

@@ -1,7 +1,7 @@
 # DoneLog API — Phase 1 backend contract
 
 Base: `http://<host>:8080`. All timestamps are server-set RFC3339; dates are
-`YYYY-MM-DD`; times are `HH:MM`. Timezone for defaults: `Africa/Cairo`.
+`YYYY-MM-DD`; times are `HH:MM`. Timezone for defaults: `UTC`.
 No `DELETE` endpoint exists for tasks. There is no server-side outbox —
 the offline queue lives client-side (IndexedDB); `processed_ops` is dedupe only.
 
@@ -10,14 +10,15 @@ the offline queue lives client-side (IndexedDB); `processed_ops` is dedupe only.
 Accounts are per-user. The server starts with no password env var:
 `DONELOG_PASSWORD` is removed/ignored if set — a fresh DB is signup-first.
 Optional env: `DONELOG_DB` (default `./data/donelog.db`),
-`ADDR` (default `:8080`).
+`ADDR` (default `:8080`), `DONELOG_TRUSTED_PROXIES` (default empty; see
+[Password recovery](#password-recovery)).
 
 - `POST /api/signup` — `{ "email", "username", "password" }` → `201 { "user": {"id","email","username","timezone"} }`
   + httpOnly `donelog_session` cookie (30 days). Passwords are hashed with
   argon2id in the DB (never plaintext). Validation: email must look like
   `x@y.z`, username 3–24 chars `[a-zA-Z0-9_]`, password ≥ 8 chars → `400`.
   Duplicate email or username (case-insensitive) → `409`. New users default
-  to `timezone: "Africa/Cairo"`.
+  to `timezone: "UTC"`.
 - `POST /api/login` — `{ "identifier", "password" }` where `identifier` is the
   email OR username (case-insensitive) → `200 { "user": {...} }` + session
   cookie. Wrong/unknown credentials → `401`.
@@ -26,13 +27,61 @@ Optional env: `DONELOG_DB` (default `./data/donelog.db`),
   unauthenticated → `401`.
 - `PUT /api/me/timezone` — `{ "timezone": "<IANA name>" }` → `200 { "user": {...} }`.
   Validated with `time.LoadLocation`; unknown zone → `400`.
-- Every other `/api/*` route and `/events`, `/changes` require the session
-  cookie; missing/invalid → `401 {"error":"unauthorized"}`.
-- `GET /api/healthz` is public: `200 {"ok":true}`.
+- Password recovery and `GET /api/healthz` are public. Every other `/api/*`
+  route and `/events`, `/changes` require the session cookie (web) or
+  `Authorization: Bearer <token>` (native); missing/invalid → `401 {"error":"unauthorized"}`.
+- `GET /api/healthz` → `200 {"ok":true}`.
 
 Sessions store a user_id alongside the token hash (migration `003_users.sql`
 adds `users`, `sessions.user_id`, `settings.user_id`; pre-existing session
 rows are cleared, forcing one re-login).
+
+### Password recovery
+
+Both endpoints are public and do not require a current session. Recovery uses
+the Telegram chat already paired to the account; the code is never returned in
+an HTTP response or written to server logs.
+
+- `POST /api/reset/request` — `{ "identifier": "<email-or-username>" }`.
+  Always returns `200 {"ok":true}` for a nonexistent account, an account without
+  Telegram, a paired account, and a throttled request, so the response does not
+  reveal whether an account exists. Invalid JSON or a blank identifier →
+  `400`. When a paired account matches, a new code is generated and delivery is
+  attempted asynchronously; Telegram availability does not delay the response.
+- `POST /api/reset/confirm` — `{ "token": "<reset-code>", "password": "<new-password>" }`
+  → `200 {"ok":true}`. Passwords must be at least 8 characters. Invalid,
+  expired, used, attempt-capped, and throttled codes all return
+  `400 {"error":"invalid or expired reset code"}`. A valid code with a short
+  password returns `400 {"error":"password too short"}` and counts as a failed
+  attempt. Invalid JSON → `400 {"error":"invalid json"}`.
+
+Codes contain 256 bits of cryptographic randomness, are displayed as 64 hex
+characters, expire after one hour, and are stored only as SHA-256 hashes.
+Lookup uses constant-time comparison. Issuing a new code invalidates the
+account's previous unused code; five failed confirmations invalidate a code.
+A successful confirmation atomically claims the code, replaces the password,
+invalidates all unused reset codes, and deletes every web and native session
+for that user. A best-effort Telegram notification then warns that the password
+changed and all sessions were revoked.
+
+Reset request throttling allows 5 requests per 15-minute fixed window per client
+IP and per normalized identifier hash. Confirmation allows 10 requests per
+window per IP, 10 per account (resolved from a valid code, shared across email
+and username aliases), and 5 per code hash. These bounded, in-memory limits reset
+when the window expires or the server restarts; they are abuse controls, not
+permanent account locks.
+
+`DONELOG_TRUSTED_PROXIES` is a comma-separated list of exact proxy IPs and/or
+CIDRs, for example `127.0.0.1,::1,203.0.113.0/24`. It defaults to empty, so the
+server uses the direct remote address and ignores `X-Forwarded-For`. When the
+immediate peer is trusted, the forwarding chain is evaluated right-to-left and
+the nearest untrusted address is used for throttling. Trust only proxies you
+control, configure the outermost proxy to overwrite untrusted forwarding
+headers, and never use `0.0.0.0/0` or `::/0`. Malformed entries fail startup.
+
+Telegram recovery depends on the security of the Telegram account: Telegram
+chats are not end-to-end encrypted. Operators can also recover an account with
+`donelog reset-password --identifier <email-or-username>`; see the README runbook.
 
 Settings are per-user (migration `005_per_user_settings.sql` adds the
 `user_settings` table, keyed by `user_id`). `user_settings` is the live table:
@@ -42,11 +91,10 @@ connected flag — is scoped to the session user. Each existing legacy
 (a row with `user_id IS NULL` is left dormant). The legacy `settings` table
 stays in place but is no longer read or written by the server.
 
-Timezone source: each user's own `users.timezone` (default `Africa/Cairo`).
+Timezone source: each user's own `users.timezone` (default `UTC`).
 The scheduler digest reads the per-user timezone; review boundaries, export
 month boundaries, and today/reminder defaults read the ledger location,
-which is the earliest user's timezone (falling back to `Africa/Cairo`);
-behaviour is identical when it is `Africa/Cairo`.
+which is the earliest user's timezone (falling back to `UTC`).
 
 Per-user ledger: every task, category, and activity row belongs to exactly
 one user (`tasks.user_id`, `categories.user_id`; migration
@@ -92,7 +140,7 @@ Admin `#BF5AF2`, Health `#FF375F` (each user gets its own copies at signup).
 
 ### `GET /api/tasks?view=today|all|done|open` (default `all`)
 - `all`: every task, `seq ASC`.
-- `today`: `status IN (open,deferred)` and `due_at <= today (Africa/Cairo)`,
+- `today`: `status IN (open,deferred)` and `due_at <= today` (ledger timezone),
   flagged first, then `due_at ASC`.
 - `done`: `status=done`, `completed_at DESC`. `open`: `status=open`, `due_at ASC`.
 - → `200 {"tasks":[<task>, ...]}`. Invalid view → `400`.
@@ -282,7 +330,7 @@ All timestamps RFC3339 server-set; seq contract unchanged — every new write st
 
 - `POST /api/tasks/:id/stop-series` — sets `series_stopped_at` (server now) on this instance and its series root (`instance_of_id` target, or itself when it is the root). Completing or skipping a stopped series spawns nothing. Returns `200 {"task":<task>}`; missing → `404`.
 - `POST /api/tasks/:id/resume-series` — clears `series_stopped_at` on this instance and its root; `skipped` → `open` on resume (done/abandoned stay as history). Returns `200 {"task":<task>}`.
-- `recurrence_anchor` (`fixed|completion`) and `recurrence_end_date` are now accepted on `PATCH /api/tasks/:id`. Spawn logic: `fixed` advances from the previous `instance_date` (or `due_at`); `completion` advances from the completion date (Africa/Cairo). Completing an overdue instance spawns exactly one next instance, never a burst.
+- `recurrence_anchor` (`fixed|completion`) and `recurrence_end_date` are now accepted on `PATCH /api/tasks/:id`. Spawn logic: `fixed` advances from the previous `instance_date` (or `due_at`); `completion` advances from the completion date in the ledger timezone. Completing an overdue instance spawns exactly one next instance, never a burst.
 
 ### Categories
 
@@ -310,12 +358,12 @@ never touch another user's row.
 
 ### Review (SQL aggregates — the session user's ledger only)
 
-- `GET /api/review?range=week|month|year|all` (default `month`, Africa/Cairo boundaries) → `200 {"range","done","abandoned","skipped","still_open","overdue","completion_rate","by_category","monthly","longest_open","abandoned_list"}`. `done`/`abandoned`/`skipped` count tasks closed inside the range (`all` = lifetime); `still_open`/`overdue` are current (`overdue` = open/deferred with `due_at < today`). `completion_rate = done/(done+abandoned)` (`0` when denominator is 0). `monthly` is 12 `{month:YYYY-MM, done}` entries, oldest first, done counts per calendar month. `longest_open` is the 5 oldest open/deferred tasks with `days_open` in whole days (Africa/Cairo). `abandoned_list` contains `{id,title,reason,abandoned_at}` inside the range. Invalid range → `400`.
+- `GET /api/review?range=week|month|year|all` (default `month`, ledger-timezone boundaries) → `200 {"range","done","abandoned","skipped","still_open","overdue","completion_rate","by_category","monthly","longest_open","abandoned_list"}`. `done`/`abandoned`/`skipped` count tasks closed inside the range (`all` = lifetime); `still_open`/`overdue` are current (`overdue` = open/deferred with `due_at < today`). `completion_rate = done/(done+abandoned)` (`0` when denominator is 0). `monthly` is 12 `{month:YYYY-MM, done}` entries, oldest first, done counts per calendar month. `longest_open` is the 5 oldest open/deferred tasks with `days_open` in whole days in the ledger timezone. `abandoned_list` contains `{id,title,reason,abandoned_at}` inside the range. Invalid range → `400`.
 
 ### Export
 
 - `GET /api/export.json` → `200 {"tasks","activity","categories","settings","exported_at"}` — the session user's full ledger snapshot; `settings` is the session user's public shape above (no token).
-- `GET /api/export/markdown?month=YYYY-MM` (default current month, Africa/Cairo) → `200 text/markdown`. Format:
+- `GET /api/export/markdown?month=YYYY-MM` (default current month, ledger timezone) → `200 text/markdown`. Format:
 
   ```markdown
   # DoneLog — <Month YYYY>
@@ -344,7 +392,7 @@ never touch another user's row.
 - `main` runs a 30s ticker goroutine. Each tick: (a) sends due per-task reminders (`reminder_enabled && remind_at <= now && status in (open,deferred)`, not already recorded) to the task's **owner only** — the reminder goes to the owner's own paired chat, using the owner's settings; a task never notifies another account; (b) for **each user**, at or after their `digest_time` in **their own timezone** on the current day, if their `digest_on` is set and they are paired, sends the daily digest with `Due today (n)`, `Overdue (n)`, `Flagged (n)` sections (content is that user's own ledger only). Both go through the Telegram transport interface (real HTTP POST in production, fake in tests).
 - Both messages are sent with `parse_mode=HTML`; all user text (title, category, notes, location) is escaped with `html.EscapeString`.
   - Reminder: `DoneLog · Reminder`, blank line, `<b>title</b>` (+ `⚑` when flagged), category line, `Due: <date> <time>`, `📍 <a href="location_url">location</a>` (plain `📍 location` when no URL), then the first line of notes.
-  - Digest: header `<b>DoneLog · <Weekday, D Mon YYYY></b>`, sections `Due today (n)` / `Overdue (n)` / `Flagged (n)` separated by a blank line, each item `• <b>title</b> · category · <due_time> · 📍 <a href="location_url">location</a>` (location linked when set), footer `→ donelog.home.lab`.
+  - Digest: header `<b>DoneLog · <Weekday, D Mon YYYY></b>`, sections `Due today (n)` / `Overdue (n)` / `Flagged (n)` separated by a blank line, each item `• <b>title</b> · category · <due_time> · 📍 <a href="location_url">location</a>` (location linked when set).
 - Markdown export includes each task's location as a `📍` line under its notes (`📍 [location](location_url)` when a URL is set).
 - Dedupe table `sent_reminders(dedupe_key PK, sent_at)`: per-task keys `task:<id>:<remind_at>:user:<user_id>`, digest keys `digest:YYYY-MM-DD:user:<user_id>`. Survives restarts, so each reminder/digest sends exactly once per user.
 - Retry with backoff (100ms/200ms/400ms) on Telegram 5xx / network errors; on 4xx the send is recorded and skipped (no retry). A message that fails with 5xx after retries is **not** recorded and is retried on the next tick.

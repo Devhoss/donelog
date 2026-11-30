@@ -1,31 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import { ATTACHMENT_ACCEPT, attachmentsApi, attachmentDownloadUrl, buildMapsUrl, formatBytes, validateAttachmentFile } from '../lib/attachments';
+import { ATTACHMENT_ACCEPT, attachmentsApi, buildMapsUrl, formatBytes, validateAttachmentFile, type Attachment } from '../lib/attachments';
+import { runOfflineIdentityAction } from '../lib/offline';
 import type { Activity, Category, Task } from '../lib/types';
 import { useUser } from '../lib/user';
+import { addDaysInZone, dateKeyInZone, todayInZone, utcToWallTime, wallTimeToUtc } from '../lib/timezone';
 
-function toLocalInput(iso: string | undefined): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+function toZonedInput(iso: string | undefined, timezone: string): string {
+  return iso ? utcToWallTime(iso, timezone) ?? '' : '';
 }
 
-function fmtDate(base: Date, days: number): string {
-  const d = new Date(base);
-  d.setDate(d.getDate() + days);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-function nextMonday(base: Date): string {
-  const d = new Date(base);
-  const dow = (d.getDay() + 6) % 7;
-  d.setDate(d.getDate() + (7 - dow));
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+export function deferDates(base: Date, timezone: string) {
+  const today = todayInZone(base, timezone);
+  const weekday = new Date(`${today}T00:00:00.000Z`).getUTCDay();
+  return {
+    tomorrow: addDaysInZone(today, 1),
+    inThreeDays: addDaysInZone(today, 3),
+    nextWeek: addDaysInZone(today, 7),
+    nextMonday: addDaysInZone(today, 7 - ((weekday + 6) % 7)),
+  };
 }
 
 function fmtDay(iso: string): string {
@@ -35,15 +29,12 @@ function fmtDay(iso: string): string {
   return `${MONTHS[Number(m[2]) - 1]} ${Number(m[3])}`;
 }
 
-function ageDays(created: string): number {
-  const c = created.slice(0, 10);
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(c);
-  const n = new Date();
-  const today = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}-${String(n.getDate()).padStart(2, '0')}`;
-  if (!m || !/^(\d{4})-(\d{2})-(\d{2})$/.test(today)) return 0;
-  const a = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-  const b = new Date(Date.UTC(n.getFullYear(), n.getMonth(), n.getDate()));
-  return Math.max(0, Math.round((b.getTime() - a.getTime()) / 86400000));
+function ageDays(created: string, timezone: string): number {
+  const capture = dateKeyInZone(created, timezone);
+  const today = todayInZone(new Date(), timezone);
+  if (!capture) return 0;
+  const elapsed = Date.parse(`${today}T00:00:00.000Z`) - Date.parse(`${capture}T00:00:00.000Z`);
+  return Number.isFinite(elapsed) ? Math.max(0, Math.round(elapsed / 86400000)) : 0;
 }
 
 const EVENT_CLASS: Record<string, string> = {
@@ -82,7 +73,7 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
   const [seriesEnd, setSeriesEnd] = useState(task.recurrence_end_date ?? '');
   const [flagged, setFlagged] = useState(task.priority === 'flag');
   const [remindOn, setRemindOn] = useState(task.reminder_enabled);
-  const [remindAt, setRemindAt] = useState(toLocalInput(task.remind_at));
+  const [remindAt, setRemindAt] = useState(() => toZonedInput(task.remind_at, timezone));
   const [remindOffset, setRemindOffset] = useState(task.reminder_offset_days ?? 0);
   const [notes, setNotes] = useState(task.notes ?? '');
   const [location, setLocation] = useState(task.location ?? '');
@@ -112,11 +103,14 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
     setSeriesEnd(task.recurrence_end_date ?? '');
     setFlagged(task.priority === 'flag');
     setRemindOn(task.reminder_enabled);
-    setRemindAt(toLocalInput(task.remind_at));
     setRemindOffset(task.reminder_offset_days ?? 0);
     setNotes(task.notes ?? '');
     setLocation(task.location ?? '');
   }, [task.id, task.updated_at]);
+
+  useEffect(() => {
+    setRemindAt(toZonedInput(task.remind_at, timezone));
+  }, [task.id, task.updated_at, task.remind_at, timezone]);
 
   const activity = useQuery<Activity[]>({
     queryKey: ['activity'],
@@ -140,24 +134,38 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
       return;
     }
     setAttBusy(true);
-    try {
-      await attachmentsApi.upload(file, task.id);
+    const result = await runOfflineIdentityAction(() => attachmentsApi.upload(file, task.id));
+    if (result.kind === 'success') {
       void qc.invalidateQueries({ queryKey: ['attachments', task.id] });
-    } catch (e: any) {
+    } else if (result.kind === 'error') {
+      const e = result.error as { status?: number; body?: string } | null;
       setAttMsg(e?.status === 404 ? 'Attachments not available on this server yet.' : e?.status === 400 ? (e.body || 'Invalid file.') : 'Upload failed.');
-    } finally {
-      setAttBusy(false);
     }
+    setAttBusy(false);
   };
 
   const removeAttachment = async (id: number) => {
     setAttMsg('');
     setAttBusy(true);
-    try {
-      await attachmentsApi.remove(id);
+    const result = await runOfflineIdentityAction(() => attachmentsApi.remove(id));
+    if (result.kind === 'success') {
       void qc.invalidateQueries({ queryKey: ['attachments', task.id] });
-    } catch (e: any) {
+    } else if (result.kind === 'error') {
+      const e = result.error as { status?: number } | null;
       setAttMsg(e?.status === 404 ? 'Attachments not available on this server yet.' : 'Could not remove attachment.');
+    }
+    setAttBusy(false);
+  };
+
+  const downloadAttachment = async (att: Attachment) => {
+    setAttMsg('');
+    setAttBusy(true);
+    try {
+      const result = await runOfflineIdentityAction(() => attachmentsApi.download(att));
+      if (result.kind === 'error') {
+        const e = result.error as { status?: number } | null;
+        setAttMsg(e?.status === 404 ? 'Attachment not available.' : 'Download failed.');
+      }
     } finally {
       setAttBusy(false);
     }
@@ -166,30 +174,30 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
   const save = async (patch: Record<string, unknown>) => {
     setBusy(true);
     setMsg('');
-    try {
-      const { task: updated } = await api.updateTask(task.id, patch as any);
-      onChanged(updated);
+    const result = await runOfflineIdentityAction(() => api.updateTask(task.id, patch as any));
+    if (result.kind === 'success') {
+      onChanged(result.value.task);
       qc.invalidateQueries({ queryKey: ['tasks'] });
-    } catch (e: any) {
+    } else if (result.kind === 'error') {
+      const e = result.error as { status?: number; body?: string } | null;
       setMsg(e?.status === 400 ? (e.body || 'Invalid value.') : 'Could not save.');
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
 
   const transition = async (fn: () => Promise<{ task: Task }>) => {
     setBusy(true);
     setMsg('');
-    try {
-      const { task: updated } = await fn();
-      onChanged(updated);
+    const result = await runOfflineIdentityAction(fn);
+    if (result.kind === 'success') {
+      onChanged(result.value.task);
       qc.invalidateQueries({ queryKey: ['tasks'] });
-    } catch (e: any) {
+    } else if (result.kind === 'error') {
+      const e = result.error as { status?: number; body?: string } | null;
       if (e?.status === 404) setMsg('Not available on this server yet.');
       else setMsg(e?.status === 400 ? (e.body || 'Invalid.') : 'Action failed.');
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
 
   const onSheetTouchStart = (e: React.TouchEvent) => {
@@ -219,6 +227,7 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
   };
 
   const now = new Date();
+  const defer = deferDates(now, timezone);
   const cat = task.category_id ? categories.find((c) => c.id === task.category_id) : undefined;
   const catColor = cat?.color ?? 'var(--faint)';
   const closed = task.status === 'done' || task.status === 'abandoned' || task.status === 'skipped';
@@ -238,7 +247,7 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
             <span style={{ color: 'var(--text)' }}>{cat.name}</span>
           </span>
         )}
-        <span className="pill mono">{ageDays(task.created_at)}d since capture</span>
+        <span className="pill mono">{ageDays(task.created_at, timezone)}d since capture</span>
         {task.recurrence !== 'none' && <span className="pill" style={{ color: 'var(--ok)', borderColor: 'var(--ok)' }}>{task.recurrence} series</span>}
         {task.series_stopped_at && <span className="pill mono" style={{ color: 'var(--warn)' }}>series stopped</span>}
       </div>
@@ -323,7 +332,7 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
           </div>
           <div className="field">
             <label htmlFor="f-remindat">remind_at · {timezone}</label>
-            <input id="f-remindat" type="datetime-local" value={remindAt} onChange={(e) => { setRemindAt(e.target.value); void save({ remind_at: e.target.value ? new Date(e.target.value).toISOString() : '' }); }} />
+            <input id="f-remindat" type="datetime-local" value={remindAt} onChange={(e) => { setRemindAt(e.target.value); void save({ remind_at: e.target.value ? wallTimeToUtc(e.target.value, timezone) ?? '' : '' }); }} />
           </div>
           <p style={{ margin: '8px 0 0', fontSize: 12, lineHeight: 1.55, color: 'var(--faint)' }}>Defaults to the due time when one is set, otherwise 09:00 local. Delivered by the <b>Telegram bot</b> in MVP; Web Push is a v2 swap behind the same scheduler.</p>
         </div>
@@ -364,7 +373,15 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
                 <span style={{ fontSize: 13, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '52%' }}>{a.name}</span>
                 <span className="mono" style={{ fontSize: 11, color: 'var(--faint)' }}>{formatBytes(a.size)}</span>
                 <span style={{ flex: 1 }} />
-                <a href={attachmentDownloadUrl(a)} className="pill mono" style={{ color: 'var(--dim)', textDecoration: 'none', fontSize: 11 }}>Download</a>
+                <button
+                  type="button"
+                  className="pill mono"
+                  disabled={attBusy}
+                  onClick={() => void downloadAttachment(a)}
+                  style={{ color: 'var(--dim)', textDecoration: 'none', fontSize: 11, opacity: attBusy ? 0.45 : 1 }}
+                >
+                  Download
+                </button>
                 <button
                   className="btn sm ghost"
                   disabled={attBusy}
@@ -425,10 +442,10 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
       </div>
       {showDefer && (
         <div className="defer-pop" role="menu">
-          <button onClick={() => { setShowDefer(false); void transition(() => api.defer(task.id, fmtDate(now, 1))); }}>Tomorrow<span className="d">{fmtDate(now, 1)}</span></button>
-          <button onClick={() => { setShowDefer(false); void transition(() => api.defer(task.id, fmtDate(now, 3))); }}>In 3 days<span className="d">{fmtDate(now, 3)}</span></button>
-          <button onClick={() => { setShowDefer(false); void transition(() => api.defer(task.id, fmtDate(now, 7))); }}>Next week<span className="d">{fmtDate(now, 7)}</span></button>
-          <button onClick={() => { setShowDefer(false); void transition(() => api.defer(task.id, nextMonday(now))); }}>Next Monday<span className="d">{nextMonday(now)}</span></button>
+          <button onClick={() => { setShowDefer(false); void transition(() => api.defer(task.id, defer.tomorrow)); }}>Tomorrow<span className="d">{defer.tomorrow}</span></button>
+          <button onClick={() => { setShowDefer(false); void transition(() => api.defer(task.id, defer.inThreeDays)); }}>In 3 days<span className="d">{defer.inThreeDays}</span></button>
+          <button onClick={() => { setShowDefer(false); void transition(() => api.defer(task.id, defer.nextWeek)); }}>Next week<span className="d">{defer.nextWeek}</span></button>
+          <button onClick={() => { setShowDefer(false); void transition(() => api.defer(task.id, defer.nextMonday)); }}>Next Monday<span className="d">{defer.nextMonday}</span></button>
           <div style={{ display: 'flex', gap: 8, padding: 6 }}>
             <input type="date" value={customDefer} onChange={(e) => setCustomDefer(e.target.value)} style={{ flex: 1, background: 'var(--bg)', border: '1px solid var(--line)', color: 'var(--text)', borderRadius: 8, padding: 8 }} />
             <button className="btn" disabled={!customDefer || busy} onClick={() => { setShowDefer(false); void transition(() => api.defer(task.id, customDefer)); }}>Defer</button>
@@ -452,7 +469,7 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
           <div key={a.id} style={{ position: 'relative' }}>
             <span style={{ position: 'absolute', left: -21, top: 5, width: 9, height: 9, borderRadius: '50%', background: EVENT_CLASS[String(a.event)] ?? 'var(--raise)', border: '2px solid var(--surface)' }} />
             <b style={{ fontSize: 13.5, fontWeight: 500, textTransform: 'capitalize' }}>{String(a.event).replace(/_/g, ' ')}</b>
-            <span className="mono" style={{ fontSize: 11, color: 'var(--faint)', display: 'block', marginTop: 1 }}>{a.created_at.slice(0, 16).replace('T', ' ')}</span>
+            <span className="mono" style={{ fontSize: 11, color: 'var(--faint)', display: 'block', marginTop: 1 }}>{utcToWallTime(a.created_at, timezone)?.replace('T', ' ') ?? ''}</span>
             {a.note && <div style={{ fontSize: 12.5, color: 'var(--dim)', marginTop: 4, fontStyle: 'italic' }}>{a.note}</div>}
           </div>
         )) : <p style={{ color: 'var(--faint)', fontSize: 13 }}>No activity yet.</p>}

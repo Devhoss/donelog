@@ -1,0 +1,243 @@
+name: Verify
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Web tests and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci
+      - name: Test
+        working-directory: web
+        run: npm test
+      - name: Typecheck
+        working-directory: web
+        run: npm run typecheck
+      - name: Audit dependencies
+        working-directory: web
+        run: npm audit --audit-level=moderate
+      - name: Build
+        working-directory: web
+        run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 14
+
+  browser:
+    name: Browser lifecycle regressions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: server/go.sum
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci
+      - name: Install Chromium
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+      - name: Run browser regressions
+        working-directory: web
+        run: npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: browser-failure-artifacts
+          path: web/test-results
+          retention-days: 14
+
+  server:
+    name: Go tests vet and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: server/go.sum
+      - name: Test
+        working-directory: server
+        run: go test ./...
+      - name: Vet
+        working-directory: server
+        run: go vet ./...
+      - name: Build
+        working-directory: server
+        run: go build ./...
+      - name: Check patch whitespace
+        run: git diff --check
+
+  android:
+    name: Android checks and packages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci
+      - name: Build and sync web assets
+        working-directory: web
+        run: |
+          npm run build
+          npx cap sync android
+      - name: Test lint and assemble
+        working-directory: web/android
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-packages-unsigned
+          path: |
+            web/android/app/build/outputs/apk/debug/*.apk
+            web/android/app/build/outputs/apk/release/*.apk
+          retention-days: 14
+      - name: Checksum packages
+        working-directory: web/android
+        run: |
+          mkdir -p release-manifest
+          sha256sum app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk > release-manifest/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-checksums
+          path: web/android/release-manifest/SHA256SUMS
+          retention-days: 14
+
+  container:
+    name: Container build and smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test container smoke regression
+        run: node --test web/scripts/verify-container-workflow.test.mjs
+      - name: Build image with source metadata
+        run: |
+          version=$(node -p "require('./web/package.json').version")
+          build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          docker build \
+            --build-arg VERSION="$version" \
+            --build-arg COMMIT="${GITHUB_SHA}" \
+            --build-arg BUILD_DATE="$build_date" \
+            --target build \
+            --iidfile build-image-id .
+          docker build \
+            --build-arg VERSION="$version" \
+            --build-arg COMMIT="${GITHUB_SHA}" \
+            --build-arg BUILD_DATE="$build_date" \
+            --iidfile image-id \
+            --tag donelog:ci .
+      - name: Verify embedded version
+        run: |
+          image=$(cat image-id)
+          version=$(node -p "require('./web/package.json').version")
+          docker run --rm --entrypoint /donelog "$image" version | grep -F "donelog $version $GITHUB_SHA "
+          docker image inspect "$image" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' | grep -F "$GITHUB_SHA"
+      - name: Smoke health endpoint and served bundle
+        run: |
+          asset_container=$(docker create "$(cat build-image-id)")
+          assets=$(mktemp -d)
+          trap 'docker rm -f "$asset_container"; docker logs donelog-ci; docker rm -f donelog-ci; rm -rf "$assets"' EXIT
+          docker cp "$asset_container:/src/internal/api/web-dist/index.html" "$assets/index.html"
+          docker run -d --name donelog-ci -p 127.0.0.1:18080:8080 -e DONELOG_DB=/data/donelog.db donelog:ci
+          ready=0
+          for attempt in $(seq 1 20); do
+            if curl --fail --silent http://127.0.0.1:18080/api/healthz; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          test "$ready" = 1
+          python - "$assets/index.html" <<'PY'
+          import sys
+          import urllib.request
+          from pathlib import Path
+
+          embedded = Path(sys.argv[1]).read_bytes()
+          served = urllib.request.urlopen('http://127.0.0.1:18080/').read()
+          assert embedded and served and embedded == served, 'served index does not match embedded build image'
+          print('served index matches embedded build image')
+          PY
+          python - <<'PY'
+          import json
+          import urllib.error
+          import urllib.request
+          from http.cookiejar import CookieJar
+
+          base = 'http://127.0.0.1:18080'
+          opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
+
+          def request(method, path, body=None, account_id=None):
+              data = None if body is None else json.dumps(body).encode()
+              req = urllib.request.Request(base + path, data=data, method=method)
+              if data is not None:
+                  req.add_header('Content-Type', 'application/json')
+              if account_id is not None:
+                  req.add_header('X-Donelog-Account-ID', str(account_id))
+              try:
+                  with opener.open(req, timeout=10) as response:
+                      return response.status, json.loads(response.read() or b'{}')
+              except urllib.error.HTTPError as error:
+                  return error.code, json.loads(error.read() or b'{}')
+
+          status, body = request('POST', '/api/signup', {
+              'email': 'timezone-probe@example.invalid',
+              'username': 'timezone_probe',
+              'password': 'password123',
+          })
+          assert status == 201, f'signup failed: HTTP {status} {body}'
+          account_id = body['user']['id']
+          status, body = request('PUT', '/api/me/timezone', {'timezone': 'America/New_York'}, account_id)
+          assert status == 200, f'non-UTC timezone update failed: HTTP {status} {body}'
+          status, body = request('GET', '/api/me', account_id=account_id)
+          assert status == 200 and body['user']['timezone'] == 'America/New_York', body
+          print('non-UTC timezone round trip passed')
+          PY
+      - name: Record image digest
+        run: |
+          image=$(cat image-id)
+          docker image inspect "$image" --format '{{.Id}}' > image-digest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: container-provenance
+          path: |
+            image-id
+            image-digest
+          retention-days: 14

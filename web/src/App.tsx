@@ -1,8 +1,8 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, hasNativeServerUrl, setUnauthorizedHandler } from './lib/api';
+import { api, captureAuth, clearCurrentCredentials, hasNativeServerUrl, isAuthCurrent, setUnauthorizedHandler, setWebAccountId } from './lib/api';
 import { isNative } from './lib/native';
-import { db, outboxCount } from './lib/db';
+import { outboxCount } from './lib/db';
 import { lastSynced, startSync, syncNow } from './lib/sync';
 import { Login } from './components/Login';
 import { normalizeMe } from './lib/auth';
@@ -15,6 +15,11 @@ import { ExportModal, Toasts, useToasts } from './components/ExportModal';
 import { Today, type SortKey } from './pages/Today';
 import { DoneLog } from './pages/DoneLog';
 import { loadSavedViews, saveSavedViews, type SavedView } from './lib/savedViews';
+import { cancelLocalReminders, initLocalNotifications, syncLocalReminders, takePendingOpenTask } from './lib/reminders';
+import { settingsApi } from './lib/settings-api';
+import { attachmentsApi } from './lib/attachments';
+import { activateOfflineIdentity, captureOfflineIdentity, currentOfflineScope, deleteOfflineIdentity, invalidateOfflineIdentity, isCurrentOfflineIdentity, subscribeToOfflineIdentityChanges } from './lib/offline';
+import { restoreCache } from './lib/query';
 
 const Review = lazy(() => import('./pages/Review').then((m) => ({ default: m.Review })));
 const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })));
@@ -34,7 +39,7 @@ const TITLES: Record<View, [string, string]> = {
 
 export function App() {
   const qc = useQueryClient();
-  const { user, timezone, setUser } = useUser();
+  const { user, timezone, setUser, clearUser } = useUser();
   const [authed, setAuthed] = useState<boolean | null>(null);
   const shareParams = useMemo(() => {
     try {
@@ -59,6 +64,7 @@ export function App() {
   const [exportOpen, setExportOpen] = useState(false);
   const [savedViews, setSavedViews] = useState<SavedView[]>(() => loadSavedViews());
   const [viewRequest, setViewRequest] = useState<{ view: SavedView; nonce: number } | null>(null);
+  const [focusTask, setFocusTask] = useState<{ id: number; nonce: number } | null>(null);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [installDismissed, setInstallDismissed] = useState(false);
   const { toasts, push } = useToasts();
@@ -70,44 +76,91 @@ export function App() {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const pullStart = useRef<number | null>(null);
 
+  const invalidateCurrentIdentity = useCallback(() => {
+    void cancelLocalReminders(captureOfflineIdentity()).catch(() => {});
+    invalidateOfflineIdentity(qc);
+    clearUser();
+    setAuthed(false);
+  }, [qc, clearUser]);
+
   // A revoked or expired token drops the app back to the login screen.
   useEffect(() => {
-    setUnauthorizedHandler(() => setAuthed(false));
-    return () => setUnauthorizedHandler(null);
-  }, []);
+    setUnauthorizedHandler(invalidateCurrentIdentity);
+    const unsubscribe = subscribeToOfflineIdentityChanges(invalidateCurrentIdentity);
+    return () => {
+      setUnauthorizedHandler(null);
+      unsubscribe();
+    };
+  }, [invalidateCurrentIdentity]);
 
   useEffect(() => {
       if (isNative() && !hasNativeServerUrl()) {
         setAuthed(false);
         return;
       }
+      const auth = captureAuth();
       api.authState()
-        .then((st: any) => {
+        .then(async (st: any) => {
+          if (!isAuthCurrent(auth)) return;
           if (st?._offline) {
-            setAuthed(true);
+            setAuthed(currentOfflineScope() !== null);
             return;
           }
           if (st?.authed) {
             const u = normalizeMe(st);
-            if (u) setUser(u);
+            if (!u) {
+              invalidateCurrentIdentity();
+              return;
+            }
+            const accountId = u.id;
+            if (accountId === undefined || !Number.isSafeInteger(accountId) || accountId <= 0) {
+              invalidateCurrentIdentity();
+              return;
+            }
+            if (!isNative()) setWebAccountId(accountId);
+            const boundAuth = captureAuth();
+            let changed: boolean;
+            try {
+              changed = await activateOfflineIdentity(u, qc);
+            } catch {
+              if (isAuthCurrent(boundAuth)) invalidateCurrentIdentity();
+              return;
+            }
+            if (!isAuthCurrent(boundAuth)) return;
+            if (changed) await restoreCache(qc);
+            if (!isAuthCurrent(boundAuth)) return;
+            setUser(u);
             setAuthed(true);
           } else {
-            setAuthed(false);
+            clearCurrentCredentials(auth);
+            invalidateCurrentIdentity();
           }
         })
-        .catch(() => api.listCategories().then(() => setAuthed(true)).catch((e2: any) => setAuthed(e2?.status === 401 ? false : true)));
-    }, [setUser]);
+        .catch(async () => {
+          if (!isAuthCurrent(auth)) return;
+          try {
+            await api.listCategories();
+            if (isAuthCurrent(auth)) setAuthed(currentOfflineScope() !== null);
+          } catch (e2: any) {
+            if (!isAuthCurrent(auth)) return;
+            if (e2?.status === 401) invalidateCurrentIdentity();
+            else setAuthed(currentOfflineScope() !== null);
+          }
+        });
+    }, [setUser, qc, invalidateCurrentIdentity]);
 
   useEffect(() => {
     if (!authed) return;
     const stop = startSync(qc);
     const tick = async () => {
+      const identity = captureOfflineIdentity();
       try {
-        setQueued(await outboxCount());
+        const count = await outboxCount(currentOfflineScope());
+        if (isCurrentOfflineIdentity(identity)) setQueued(count);
       } catch {
         /* ignore */
       }
-      setSyncedAt(lastSynced.at);
+      if (isCurrentOfflineIdentity(identity)) setSyncedAt(lastSynced.at);
     };
     const id = setInterval(() => void tick(), 2000);
     const fn = () => void tick();
@@ -128,6 +181,29 @@ export function App() {
     return () => window.removeEventListener('donelog:focus-month', onFocus);
   }, []);
 
+  // Reminder notifications: schedule them on the phone itself (they fire with
+  // the server off) and open the tapped task when one is pressed.
+  useEffect(() => {
+    initLocalNotifications();
+    const open = (id: number, scope?: string) => {
+      const identity = captureOfflineIdentity();
+      if (!Number.isSafeInteger(id) || id <= 0 || !identity || !isCurrentOfflineIdentity(identity)) return;
+      if (scope && scope !== identity.scope) return;
+      setView('today');
+      setFocusTask({ id, nonce: Date.now() });
+    };
+    const onOpen = (e: Event) => {
+      const detail = (e as CustomEvent<{ id?: unknown; scope?: unknown }>).detail;
+      open(Number(detail?.id), typeof detail?.scope === 'string' ? detail.scope : undefined);
+    };
+    window.addEventListener('donelog:open-task', onOpen);
+    if (authed === true) {
+      const cold = takePendingOpenTask();
+      if (cold) open(cold.id, cold.scope);
+    }
+    return () => window.removeEventListener('donelog:open-task', onOpen);
+  }, [authed]);
+
   // PWA install prompt capture.
   useEffect(() => {
     const onPrompt = (e: Event) => {
@@ -141,7 +217,22 @@ export function App() {
 
   const tasks = useQuery({ queryKey: ['tasks', 'all'], queryFn: () => api.listTasks('all').then((r) => r.tasks), enabled: authed === true });
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => api.listCategories().then((r) => r.categories), enabled: authed === true });
+  const settings = useQuery({ queryKey: ['settings'], queryFn: () => settingsApi.get(), enabled: authed === true });
   const review = useQuery({ queryKey: ['review', 'month'], queryFn: () => api.getReview('month'), enabled: authed === true });
+
+  // Keep the device's alarms in step with the (offline-cached) task list.
+  useEffect(() => {
+    if (!isNative() || !tasks.data) return;
+    if (settings.data?.phone_reminders === false) {
+      void cancelLocalReminders(captureOfflineIdentity()).catch(() => {});
+      return;
+    }
+    const identity = captureOfflineIdentity();
+    const id = window.setTimeout(() => {
+      if (identity && isCurrentOfflineIdentity(identity)) void syncLocalReminders(tasks.data).catch(() => {});
+    }, 1200);
+    return () => window.clearTimeout(id);
+  }, [tasks.data, settings.data?.phone_reminders]);
 
   const counts = useMemo(() => {
     const today = todayInZone(new Date(), timezone);
@@ -200,15 +291,36 @@ export function App() {
   }, []);
 
   const doReset = useCallback(async () => {
-    try {
-      await db.queryCache.clear();
-      await db.outbox.clear();
-      await db.meta.clear();
-    } catch {
-      /* storage unavailable — reload anyway */
+    const auth = captureAuth();
+    const identity = captureOfflineIdentity();
+    if (identity) {
+      try {
+        await cancelLocalReminders(identity);
+      } catch {
+        push('danger', 'Could not reset local data', 'Phone reminders could not be cleared. Nothing was reloaded; try again.');
+        return;
+      }
+      if (!isCurrentOfflineIdentity(identity)) return;
+      try {
+        const cleared = await deleteOfflineIdentity(qc, identity);
+        if (cleared === null) return;
+        if (!cleared) {
+          push('danger', 'Could not reset local data', 'Some cached data or queued changes could not be removed. Nothing was reloaded; try again.');
+          return;
+        }
+      } catch {
+        push('danger', 'Could not reset local data', 'The active account marker could not be removed. Nothing was reloaded; try again.');
+        return;
+      }
+    }
+    const cacheCleared = await attachmentsApi.clearCache(auth);
+    if (!isAuthCurrent(auth)) return;
+    if (!cacheCleared) {
+      push('danger', 'Could not reset local data', 'Local data was reset, but cached attachment files could not be removed. Try Reset again.');
+      return;
     }
     window.location.reload();
-  }, []);
+  }, [qc, push]);
 
   const refreshAll = useCallback(async () => {
     await Promise.all([
@@ -434,7 +546,7 @@ export function App() {
                 </div>
               )}
               <Capture categories={categories.data ?? []} initialText={shareParams.initialText} />
-              <Today viewRequest={viewRequest} onSaveView={handleSaveView} />
+              <Today viewRequest={viewRequest} onSaveView={handleSaveView} focusTask={focusTask} />
             </>
           )}
           {view === 'done' && <DoneLog />}
@@ -445,7 +557,10 @@ export function App() {
           )}
           {view === 'settings' && (
             <Suspense fallback={<p>Loading…</p>}>
-              <SettingsPage onLogout={() => setAuthed(false)} />
+              <SettingsPage onLogout={(warning, title) => {
+                setAuthed(false);
+                if (warning) push('danger', title ?? 'Local cleanup incomplete', warning);
+              }} />
             </Suspense>
           )}
         </div>

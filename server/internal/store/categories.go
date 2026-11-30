@@ -200,8 +200,12 @@ func (s *Store) setArchived(userID, id int64, archived bool) (Category, error) {
 	return c, nil
 }
 
-func (s *Store) ArchiveCategory(userID, id int64) (Category, error) { return s.setArchived(userID, id, true) }
-func (s *Store) RestoreCategory(userID, id int64) (Category, error) { return s.setArchived(userID, id, false) }
+func (s *Store) ArchiveCategory(userID, id int64) (Category, error) {
+	return s.setArchived(userID, id, true)
+}
+func (s *Store) RestoreCategory(userID, id int64) (Category, error) {
+	return s.setArchived(userID, id, false)
+}
 
 func (s *Store) CategoryNameColor(userID int64, id *int64) (string, string, error) {
 	if id == nil {

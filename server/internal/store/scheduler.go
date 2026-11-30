@@ -68,6 +68,89 @@ func (s *Store) recordSent(dedupeKey string, at time.Time) error {
 	return err
 }
 
+const maxReminderClientOpID = 128
+
+func parseReminderTime(value string) (time.Time, error) {
+	return time.Parse(time.RFC3339Nano, strings.TrimSpace(value))
+}
+
+// AckReminder records an idempotent per-task acknowledgement for one reminder instant.
+func (s *Store) AckReminder(userID, taskID int64, remindAt, clientOpID string) (bool, error) {
+	if taskID <= 0 {
+		return false, fmt.Errorf("%w: invalid task_id", ErrBadRequest)
+	}
+	remindTime, err := parseReminderTime(remindAt)
+	if err != nil {
+		return false, fmt.Errorf("%w: invalid remind_at", ErrBadRequest)
+	}
+	clientOpID = strings.TrimSpace(clientOpID)
+	if clientOpID == "" || len(clientOpID) > maxReminderClientOpID {
+		return false, fmt.Errorf("%w: invalid client_op_id", ErrBadRequest)
+	}
+	nowStr := fmtTime(s.now())
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	task, err := getTaskTx(tx, userID, taskID)
+	if err != nil {
+		return false, err
+	}
+	var phoneReminders int
+	if err := tx.QueryRow(`SELECT phone_reminders FROM user_settings WHERE user_id=?`, userID).Scan(&phoneReminders); err != nil {
+		return false, err
+	}
+	if phoneReminders == 0 {
+		return false, tx.Commit()
+	}
+	res, err := tx.Exec(`INSERT OR IGNORE INTO processed_ops(client_op_id,processed_at) VALUES(?,?)`, clientOpID, nowStr)
+	if err != nil {
+		return false, err
+	}
+	inserted, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if inserted == 0 {
+		return true, tx.Commit()
+	}
+	if task.RemindAt == nil {
+		return false, tx.Commit()
+	}
+	currentRemindTime, err := parseReminderTime(*task.RemindAt)
+	if err != nil || !remindTime.Equal(currentRemindTime) {
+		return false, tx.Commit()
+	}
+	canonicalRemindAt := remindTime.UTC().Format(time.RFC3339Nano)
+	if _, err := tx.Exec(`INSERT INTO reminder_acks(user_id,task_id,remind_at,acked_at) VALUES(?,?,?,?)
+		ON CONFLICT(user_id,task_id) DO UPDATE SET remind_at=excluded.remind_at,acked_at=excluded.acked_at`,
+		userID, taskID, canonicalRemindAt, nowStr); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return false, nil
+}
+
+func (s *Store) reminderAcked(userID, taskID int64, remindAt string) (bool, error) {
+	var ackedAt string
+	err := s.DB.QueryRow(`SELECT remind_at FROM reminder_acks WHERE user_id=? AND task_id=?`, userID, taskID).Scan(&ackedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	remindTime, remindErr := parseReminderTime(remindAt)
+	ackedTime, ackErr := parseReminderTime(ackedAt)
+	if remindErr != nil || ackErr != nil {
+		return false, nil
+	}
+	return remindTime.Equal(ackedTime), nil
+}
+
 func truncateToSecond(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, t.Location())
 }
@@ -102,8 +185,7 @@ func (s *Store) RunDueReminders(sender Sender, now time.Time) (int, error) {
 			byUser[*st.UserID] = st
 		}
 	}
-	nowStr := truncateToSecond(now.UTC()).Format(time.RFC3339)
-	rows, err := s.DB.Query(`SELECT id,title,due_at,due_time,remind_at,category_id,user_id,notes,priority,location,location_url FROM tasks WHERE reminder_enabled=1 AND remind_at IS NOT NULL AND remind_at <= ? AND status IN ('open','deferred') ORDER BY remind_at ASC`, nowStr)
+	rows, err := s.DB.Query(`SELECT id,title,due_at,due_time,remind_at,category_id,user_id,notes,priority,location,location_url FROM tasks WHERE reminder_enabled=1 AND remind_at IS NOT NULL AND status IN ('open','deferred') AND julianday(remind_at) <= julianday(?) ORDER BY julianday(remind_at) ASC`, fmtTime(now.UTC()))
 	if err != nil {
 		return 0, err
 	}
@@ -138,6 +220,10 @@ func (s *Store) RunDueReminders(sender Sender, now time.Time) (int, error) {
 		if err := rows.Scan(&d.id, &d.title, &d.dueAt, &d.dueTm, &d.remind, &d.cat, &d.owner, &d.notes, &d.priority, &d.location, &d.locationURL); err != nil {
 			return 0, err
 		}
+		remindTime, err := parseReminderTime(d.remind.String)
+		if err != nil || remindTime.After(now) {
+			continue
+		}
 		due = append(due, d)
 	}
 	if err := rows.Err(); err != nil {
@@ -149,7 +235,20 @@ func (s *Store) RunDueReminders(sender Sender, now time.Time) (int, error) {
 		if !ok || st.TgToken == nil {
 			continue
 		}
-		remindStr := d.remind.String
+		remindTime, err := parseReminderTime(d.remind.String)
+		if err != nil {
+			continue
+		}
+		remindStr := remindTime.UTC().Format(time.RFC3339Nano)
+		if st.PhoneReminders {
+			acked, err := s.reminderAcked(d.owner, d.id, remindStr)
+			if err != nil {
+				return sent, err
+			}
+			if acked {
+				continue
+			}
+		}
 		catName := ""
 		if d.cat.Valid {
 			if name, _, err := s.CategoryNameColor(d.owner, &d.cat.Int64); err == nil {
@@ -178,6 +277,12 @@ func (s *Store) RunDueReminders(sender Sender, now time.Time) (int, error) {
 		key := fmt.Sprintf("task:%d:%s:user:%d", d.id, remindStr, d.owner)
 		if s.isSent(key) {
 			continue
+		}
+		if d.remind.String != remindStr {
+			legacyKey := fmt.Sprintf("task:%d:%s:user:%d", d.id, d.remind.String, d.owner)
+			if s.isSent(legacyKey) {
+				continue
+			}
 		}
 		if err := sendWithRetry(sender, *st.TgToken, st.TgChat, text); err != nil {
 			if Is4xx(err) {
@@ -251,7 +356,6 @@ func (s *Store) RunDigest(sender Sender, now time.Time) (bool, error) {
 		for _, t := range flagged {
 			b.WriteString(t + "\n")
 		}
-		b.WriteString("\n→ donelog.home.lab")
 		text := b.String()
 		if err := sendWithRetry(sender, *st.TgToken, st.TgChat, text); err != nil {
 			if Is4xx(err) {

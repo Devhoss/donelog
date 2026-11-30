@@ -5,6 +5,8 @@ import { TaskRow, useCompleteTask, useDeferTask } from '../components/TaskRow';
 import { TaskDrawer } from '../components/TaskDrawer';
 import type { Task, Category } from '../lib/types';
 import type { SavedView } from '../lib/savedViews';
+import { useUser } from '../lib/user';
+import { addDaysInZone, todayInZone } from '../lib/timezone';
 
 export type TodayTab = 'today' | 'overdue' | 'next7' | 'all' | 'recurring' | 'nodate' | 'deferred';
 export type SortKey = 'due' | 'priority' | 'newest' | 'oldest' | 'category' | 'title' | 'manual';
@@ -19,17 +21,14 @@ const TABS: [TodayTab, string][] = [
   ['deferred', 'Deferred'],
 ];
 
-function todayStr(): string {
-  const p = (n: number) => String(n).padStart(2, '0');
-  const d = new Date();
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-function addDays(s: string, days: number): string {
-  const d = new Date(s + 'T12:00:00');
-  d.setDate(d.getDate() + days);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+export function filterTodayTasks(tasks: Task[], tab: TodayTab, today: string): Task[] {
+  if (tab === 'today') return tasks.filter((t) => !!t.due_at && t.due_at <= today);
+  if (tab === 'overdue') return tasks.filter((t) => !!t.due_at && t.due_at < today);
+  if (tab === 'next7') return tasks.filter((t) => !!t.due_at && t.due_at >= today && t.due_at <= addDaysInZone(today, 7));
+  if (tab === 'recurring') return tasks.filter((t) => t.recurrence !== 'none');
+  if (tab === 'nodate') return tasks.filter((t) => !t.due_at);
+  if (tab === 'deferred') return tasks.filter((t) => t.status === 'deferred');
+  return tasks;
 }
 
 export function applySavedViewToToday(
@@ -50,10 +49,13 @@ export function applySavedViewToToday(
 export function Today({
   viewRequest,
   onSaveView,
+  focusTask,
 }: {
   viewRequest: { view: SavedView; nonce: number } | null;
   onSaveView: (view: SavedView) => void;
+  focusTask?: { id: number; nonce: number } | null;
 }) {
+  const { timezone } = useUser();
   const qc = useQueryClient();
   const [tab, setTab] = useState<TodayTab>('today');
   const [sort, setSort] = useState<SortKey>('due');
@@ -81,15 +83,9 @@ export function Today({
   }, [viewRequest]);
 
   const tasks = useMemo(() => {
-    const today = todayStr();
+    const today = todayInZone(new Date(), timezone);
     const allTasks = (all.data ?? []).filter((t) => t.status === 'open' || t.status === 'deferred');
-    let filtered = allTasks;
-    if (tab === 'today') filtered = allTasks.filter((t) => !!t.due_at && t.due_at <= today);
-    if (tab === 'overdue') filtered = allTasks.filter((t) => !!t.due_at && t.due_at < today);
-    if (tab === 'next7') filtered = allTasks.filter((t) => !!t.due_at && t.due_at >= today && t.due_at <= addDays(today, 7));
-    if (tab === 'recurring') filtered = allTasks.filter((t) => t.recurrence !== 'none');
-    if (tab === 'nodate') filtered = allTasks.filter((t) => !t.due_at);
-    if (tab === 'deferred') filtered = allTasks.filter((t) => t.status === 'deferred');
+    let filtered = filterTodayTasks(allTasks, tab, today);
     if (flaggedOnly) filtered = filtered.filter((t) => t.priority === 'flag');
     if (catFilter) filtered = filtered.filter((t) => t.category_id === catFilter);
     const sorted = [...filtered];
@@ -112,10 +108,10 @@ export function Today({
     if (sort === 'title') sorted.sort((a, b) => a.title.localeCompare(b.title));
     if (sort === 'manual') sorted.sort((a, b) => a.seq - b.seq);
     return sorted;
-  }, [all.data, tab, sort, catFilter, flaggedOnly, categories.data]);
+  }, [all.data, tab, sort, catFilter, flaggedOnly, categories.data, timezone]);
 
   const grouped = useMemo(() => {
-    const today = todayStr();
+    const today = todayInZone(new Date(), timezone);
     if (sort === 'priority') {
       const flag = tasks.filter((t) => t.priority === 'flag');
       const rest = tasks.filter((t) => t.priority !== 'flag');
@@ -135,10 +131,15 @@ export function Today({
     if (later.length) groups.push({ key: 'later', name: 'Coming up', items: later });
     if (none.length) groups.push({ key: 'none', name: 'No date', items: none });
     return groups;
-  }, [tasks, sort]);
+  }, [tasks, sort, timezone]);
 
   const catMap = useMemo(() => new Map((categories.data ?? []).map((c) => [c.id, c])), [categories.data]);
   const openTask = openId ? (all.data ?? []).find((t) => t.id === openId) ?? null : null;
+
+  // Opened from a reminder notification: jump straight to that task.
+  useEffect(() => {
+    if (focusTask && Number.isFinite(focusTask.id)) setOpenId(focusTask.id);
+  }, [focusTask?.id, focusTask?.nonce]);
 
   const handleTab = (t: TodayTab) => {
     setTab(t);

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -21,11 +22,13 @@ import (
 )
 
 type testEnv struct {
-	t      *testing.T
-	server *httptest.Server
-	client *http.Client
-	cookie string
-	store  *store.Store
+	t        *testing.T
+	server   *httptest.Server
+	client   *http.Client
+	cookie   string
+	accounts map[string]int64
+	store    *store.Store
+	api      *API
 }
 
 func setup(t *testing.T) *testEnv {
@@ -43,7 +46,7 @@ func setup(t *testing.T) *testEnv {
 	}
 	srv := httptest.NewServer(a.Handler())
 	t.Cleanup(srv.Close)
-	env := &testEnv{t: t, server: srv, client: srv.Client(), store: st}
+	env := &testEnv{t: t, server: srv, client: srv.Client(), accounts: make(map[string]int64), store: st, api: a}
 	resp, err := env.do("POST", "/api/signup", map[string]string{"email": "test@example.com", "username": "testuser", "password": "test-password"}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -64,6 +67,10 @@ func setup(t *testing.T) *testEnv {
 }
 
 func (e *testEnv) do(method, url string, body any, cookie string) (*http.Response, error) {
+	return e.doHeaders(method, url, body, cookie, nil)
+}
+
+func (e *testEnv) doHeaders(method, url string, body any, cookie string, headers map[string]string) (*http.Response, error) {
 	var rdr io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -76,14 +83,58 @@ func (e *testEnv) do(method, url string, body any, cookie string) (*http.Respons
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
 	ck := cookie
 	if cookie == "" {
 		ck = e.cookie
 	}
 	if ck != "" {
 		req.AddCookie(&http.Cookie{Name: "donelog_session", Value: ck})
+		if headers == nil && req.Header.Get("X-Donelog-Account-ID") == "" {
+			if id := e.accounts[ck]; id > 0 {
+				req.Header.Set("X-Donelog-Account-ID", strconv.FormatInt(id, 10))
+			}
+		}
 	}
-	return e.client.Do(req)
+	resp, err := e.client.Do(req)
+	e.rememberSessionAccount(req, resp)
+	return resp, err
+}
+
+func (e *testEnv) rememberSessionAccount(req *http.Request, resp *http.Response) {
+	if resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || (req.Method != "POST" || (req.URL.Path != "/api/signup" && req.URL.Path != "/api/login")) {
+		return
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return
+	}
+	resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	var out struct {
+		User struct {
+			ID int64 `json:"id"`
+		} `json:"user"`
+	}
+	if json.Unmarshal(body, &out) != nil || out.User.ID <= 0 {
+		return
+	}
+	for _, cookie := range resp.Cookies() {
+		if cookie.Name == "donelog_session" {
+			if e.accounts == nil {
+				e.accounts = make(map[string]int64)
+			}
+			e.accounts[cookie.Value] = out.User.ID
+		}
+	}
+}
+
+func (e *testEnv) addWebIdentity(req *http.Request, cookie string) {
+	if id := e.accounts[cookie]; id > 0 && req.Header.Get("X-Donelog-Account-ID") == "" {
+		req.Header.Set("X-Donelog-Account-ID", strconv.FormatInt(id, 10))
+	}
 }
 
 type taskResp struct {
@@ -416,6 +467,7 @@ func TestSSEEventOnWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.AddCookie(&http.Cookie{Name: "donelog_session", Value: env.cookie})
+	env.addWebIdentity(req, env.cookie)
 	resp, err := env.client.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -459,7 +511,7 @@ func TestUnauthenticatedRejected(t *testing.T) {
 
 func TestTodayViewAndDeferReopen(t *testing.T) {
 	env := setup(t)
-	today := time.Now().In(store.Cairo).Format("2006-01-02")
+	today := time.Now().In(time.UTC).Format("2006-01-02")
 	tr := env.create("Due today", map[string]any{"due_at": today})
 	resp, err := env.do("GET", "/api/tasks?view=today", nil, "")
 	if err != nil {

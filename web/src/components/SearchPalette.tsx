@@ -5,6 +5,8 @@ import { catColor, daysOpen, useCompleteTask } from './TaskRow';
 import { TaskDrawer } from './TaskDrawer';
 import type { Task } from '../lib/types';
 import type { Category } from '../lib/types';
+import { useUser } from '../lib/user';
+import { todayInZone } from '../lib/timezone';
 
 export function SearchPalette({
   open,
@@ -17,6 +19,8 @@ export function SearchPalette({
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [openId, setOpenId] = useState<number | null>(null);
+  const { timezone } = useUser();
+  const today = todayInZone(new Date(), timezone);
 
   useEffect(() => {
     if (open) {
@@ -145,7 +149,7 @@ export function SearchPalette({
                       </span>
                     )}
                     {t.due_at && <span>{t.due_at}</span>}
-                    <span className="t-age">{daysOpen(t)}d open</span>
+                    <span className="t-age">{daysOpen(t, today, timezone)}d open</span>
                     {t.recurrence !== 'none' && <span className="badge rec">{t.recurrence}</span>}
                   </div>
                   {t.status === 'abandoned' && t.abandoned_reason && (

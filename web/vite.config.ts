@@ -2,7 +2,7 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
-const apiTarget = 'http://192.168.100.36:2022';
+const apiTarget = process.env.DONELOG_DEV_API_TARGET ?? 'http://127.0.0.1:2022';
 
 export default defineConfig({
   plugins: [

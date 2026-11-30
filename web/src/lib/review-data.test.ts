@@ -121,12 +121,20 @@ describe('review data derivation', () => {
   });
 
   it('month helpers produce YYYY-MM keys and a 12-month window', () => {
-    expect(currentMonthKey(new Date(2026, 0, 5))).toBe('2026-01');
-    const months = last12Months(new Date(2026, 0, 5));
+    expect(currentMonthKey(new Date(2026, 0, 5), 'UTC')).toBe('2026-01');
+    const months = last12Months(new Date(2026, 0, 5), 'UTC');
     expect(months).toHaveLength(12);
     expect(months[0]).toBe('2025-02');
     expect(months[11]).toBe('2026-01');
     expect(monthLabel('2025-12')).toBe('Dec 2025');
+  });
+
+  it('uses the account month when the device is already in the next month', () => {
+    const now = new Date('2026-01-01T02:30:00Z');
+    expect(currentMonthKey(now, 'America/New_York')).toBe('2025-12');
+    const months = last12Months(now, 'America/New_York');
+    expect(months[0]).toBe('2025-01');
+    expect(months[11]).toBe('2025-12');
   });
 
   it('chart footer: avg/streak/this-month incl 0/0 fixture', () => {

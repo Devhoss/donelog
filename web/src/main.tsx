@@ -5,7 +5,8 @@ import { App } from './App';
 import { ThemeProvider } from './lib/settings';
 import { UserProvider } from './lib/user';
 import { createQueryClient, restoreCache } from './lib/query';
-import { initNativeApi } from './lib/api';
+import { api, initNativeApi, setWebAccountId } from './lib/api';
+import { loadOfflineScope } from './lib/offline';
 import { isNative } from './lib/native';
 import '@fontsource/instrument-serif/400.css';
 import '@fontsource/instrument-serif/400-italic.css';
@@ -29,11 +30,11 @@ function render() {
   createRoot(rootEl).render(
     <StrictMode>
       <QueryClientProvider client={qc}>
-        <ThemeProvider>
-          <UserProvider>
+        <UserProvider>
+          <ThemeProvider>
             <App />
-          </UserProvider>
-        </ThemeProvider>
+          </ThemeProvider>
+        </UserProvider>
       </QueryClientProvider>
     </StrictMode>,
   );
@@ -47,7 +48,19 @@ async function boot() {
     const { registerSW } = await import('virtual:pwa-register');
     registerSW({ immediate: true });
   }
-  restoreCache(qc).then(render).catch(render);
+  if (isNative()) {
+    await loadOfflineScope().catch(() => null);
+    await restoreCache(qc);
+  } else {
+    const state = await api.authState().catch(() => null);
+    const accountId = state && !('_offline' in state) ? Number(state.user?.id) : 0;
+    if (state && !('_offline' in state) && state.authed && Number.isSafeInteger(accountId) && accountId > 0) {
+      setWebAccountId(accountId);
+      await loadOfflineScope().catch(() => null);
+    }
+    await restoreCache(qc);
+  }
+  render();
 }
 
 void boot();

@@ -70,6 +70,112 @@ describe('capture parsing', () => {
     const parsed24 = parseCapture('Pay mom #money Nov 10 15:00', CATS, NOW);
     expect(parsed24.due_time).toBe('15:00');
   });
+
+  it('defaults a reminder to the final local clock time', () => {
+    const parsed = parseCapture('Dentist today 15:00 remind', CATS, NOW);
+    const input = parsed.toInput('op-1', { dueTime: '16:00', reminderEnabled: true });
+    expect(input.due_time).toBe('16:00');
+    expect(input.remind_at).toBe(new Date(2026, 10, 7, 16, 0).toISOString());
+  });
+
+  it('uses a separate typed reminder time for the clock and inherits the due date', () => {
+    const parsed = parseCapture('Call family Sunday remind 11am', CATS, NOW);
+    expect(parsed.due_at).toBe('2026-11-08');
+    expect(parsed.due_time).toBe('11:00');
+    expect(parsed.remind_at).toBe(new Date(2026, 10, 8, 11, 0).toISOString());
+    expect(parsed.toInput('op-1', { dueTime: '11:00', reminderEnabled: true })).toMatchObject({
+      due_at: '2026-11-08',
+      due_time: '11:00',
+      remind_at: new Date(2026, 10, 8, 11, 0).toISOString(),
+    });
+  });
+
+  it('keeps an explicit reminder date and time separate from the due time', () => {
+    const parsed = parseCapture('Pay rent tomorrow 3pm remind 9am next friday', CATS, NOW);
+    expect(parsed.due_time).toBe('15:00');
+    expect(parsed.remind_at).toBe(new Date(2026, 10, 13, 9, 0).toISOString());
+    expect(parsed.toInput('op-1', { dueTime: '15:00', reminderEnabled: true }).remind_at)
+      .toBe(new Date(2026, 10, 13, 9, 0).toISOString());
+  });
+
+  it('honors a manual reminder clock edit on the typed reminder date', () => {
+    const parsed = parseCapture('Call family Sunday remind 11am', CATS, NOW);
+    const input = parsed.toInput('op-1', {
+      dueTime: '12:15',
+      reminderEnabled: true,
+      reminderTime: '12:15',
+    });
+    expect(input.due_time).toBe('12:15');
+    expect(input.remind_at).toBe(new Date(2026, 10, 8, 12, 15).toISOString());
+  });
+});
+
+describe('account-timezone capture parsing', () => {
+  const NY_NOW = new Date('2026-11-08T02:30:00Z'); // Saturday 21:30 in New York.
+
+  it('interprets natural-language due and reminder wall times in the account zone', () => {
+    const parsed = parseCapture('Call mom tomorrow 3pm remind', CATS, NY_NOW, 'America/New_York');
+    expect(parsed.due_at).toBe('2026-11-08');
+    expect(parsed.due_time).toBe('15:00');
+    expect(parsed.toInput('op-ny').remind_at).toBe('2026-11-08T20:00:00.000Z');
+  });
+
+  it('uses the account date when the UTC date has already crossed midnight', () => {
+    const parsed = parseCapture('Pay mom tomorrow', CATS, NY_NOW, 'America/New_York');
+    expect(parsed.due_at).toBe('2026-11-08');
+    expect(parsed.due_time).toBeUndefined();
+  });
+
+  it('keeps a manual reminder edit on the account-zone due date', () => {
+    const parsed = parseCapture('Dentist today 3pm remind', CATS, NY_NOW, 'America/New_York');
+    expect(parsed.due_at).toBe('2026-11-07');
+    expect(parsed.toInput('op-ny', {
+      dueTime: '16:00',
+      reminderEnabled: true,
+      reminderTime: '16:00',
+    })).toMatchObject({
+      due_at: '2026-11-07',
+      due_time: '16:00',
+      remind_at: '2026-11-07T21:00:00.000Z',
+    });
+  });
+
+  it('uses the account-zone due date for a manually entered reminder on a date-only capture', () => {
+    const parsed = parseCapture('Dentist today remind', CATS, NY_NOW, 'America/New_York');
+    expect(parsed.due_at).toBe('2026-11-07');
+    expect(parsed.toInput('op-ny', {
+      reminderEnabled: true,
+      reminderTime: '09:00',
+    }).remind_at).toBe('2026-11-07T14:00:00.000Z');
+  });
+
+  it('preserves explicit UTC and offset instants while keeping due fields in the owner zone', () => {
+    const parsed = parseCapture('Sync 2026-11-08T15:00Z remind 2026-11-08T14:00+02:00', CATS, NY_NOW, 'America/New_York');
+    expect(parsed.due_at).toBe('2026-11-08');
+    expect(parsed.due_time).toBe('10:00');
+    expect(parsed.remind_at).toBe('2026-11-08T12:00:00.000Z');
+  });
+
+  it('applies the earlier-occurrence policy to an ambiguous account-zone reminder', () => {
+    const parsed = parseCapture('Policy check November 1 2026 1:30am remind', CATS, new Date('2026-01-01T12:00:00Z'), 'America/New_York');
+    expect(parsed.due_at).toBe('2026-11-01');
+    expect(parsed.due_time).toBe('01:30');
+    expect(parsed.toInput('op-ny').remind_at).toBe('2026-11-01T05:30:00.000Z');
+  });
+
+  it('shifts a nonexistent account-zone reminder forward without changing its due wall time', () => {
+    const parsed = parseCapture('Policy check March 8 2026 2:30am remind', CATS, new Date('2026-01-01T12:00:00Z'), 'America/New_York');
+    expect(parsed.due_at).toBe('2026-03-08');
+    expect(parsed.due_time).toBe('02:30');
+    expect(parsed.toInput('op-ny').remind_at).toBe('2026-03-08T07:30:00.000Z');
+  });
+
+  it('keeps UTC parsing unchanged', () => {
+    const parsed = parseCapture('Call mom tomorrow 3pm remind', CATS, NY_NOW, 'UTC');
+    expect(parsed.due_at).toBe('2026-11-09');
+    expect(parsed.due_time).toBe('15:00');
+    expect(parsed.toInput('op-utc').remind_at).toBe('2026-11-09T15:00:00.000Z');
+  });
 });
 
 describe('flag punctuation', () => {

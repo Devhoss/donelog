@@ -21,6 +21,7 @@ type Settings struct {
 	DigestOn          bool    `json:"digest_on"`
 	DigestTime        string  `json:"digest_time"`
 	RemindDefault     bool    `json:"remind_default"`
+	PhoneReminders    bool    `json:"phone_reminders"`
 	WeekStart         int     `json:"week_start"`
 	DefaultCategoryID *int64  `json:"default_category_id"`
 	TgBot             string  `json:"tg_bot"`
@@ -38,6 +39,7 @@ type PublicSettings struct {
 	DigestOn          bool   `json:"digest_on"`
 	DigestTime        string `json:"digest_time"`
 	RemindDefault     bool   `json:"remind_default"`
+	PhoneReminders    bool   `json:"phone_reminders"`
 	WeekStart         int    `json:"week_start"`
 	DefaultCategoryID *int64 `json:"default_category_id"`
 	TgBot             string `json:"tg_bot"`
@@ -49,7 +51,7 @@ type PublicSettings struct {
 func (s Settings) Public() PublicSettings {
 	return PublicSettings{
 		Theme: s.Theme, Accent: s.Accent, DigestOn: s.DigestOn, DigestTime: s.DigestTime,
-		RemindDefault: s.RemindDefault, WeekStart: s.WeekStart, DefaultCategoryID: s.DefaultCategoryID,
+		RemindDefault: s.RemindDefault, PhoneReminders: s.PhoneReminders, WeekStart: s.WeekStart, DefaultCategoryID: s.DefaultCategoryID,
 		TgBot: s.TgBot, TgChat: s.TgChat, TgConnected: s.TgConnected, Seq: s.Seq,
 	}
 }
@@ -60,6 +62,7 @@ type SettingsPatch struct {
 	DigestOn          *bool
 	DigestTime        *string
 	RemindDefault     *bool
+	PhoneReminders    *bool
 	WeekStart         *int
 	DefaultCatSet     bool
 	DefaultCategoryID *int64
@@ -111,17 +114,18 @@ func validDigestTime(v string) bool {
 
 func scanSettings(row interface{ Scan(dest ...any) error }) (Settings, error) {
 	var st Settings
-	var digestOn, remindDefault, tgConnected int
+	var digestOn, remindDefault, phoneReminders, tgConnected int
 	var defCat sql.NullInt64
 	var token sql.NullString
 	var updated sql.NullString
 	var userID sql.NullInt64
-	err := row.Scan(&userID, &st.Theme, &st.Accent, &digestOn, &st.DigestTime, &remindDefault, &st.WeekStart, &defCat, &st.TgBot, &st.TgChat, &tgConnected, &token, &st.Seq, &updated)
+	err := row.Scan(&userID, &st.Theme, &st.Accent, &digestOn, &st.DigestTime, &remindDefault, &phoneReminders, &st.WeekStart, &defCat, &st.TgBot, &st.TgChat, &tgConnected, &token, &st.Seq, &updated)
 	if err != nil {
 		return st, err
 	}
 	st.DigestOn = digestOn == 1
 	st.RemindDefault = remindDefault == 1
+	st.PhoneReminders = phoneReminders == 1
 	st.TgConnected = tgConnected == 1
 	st.DefaultCategoryID = nullIntPtr(defCat)
 	if token.Valid {
@@ -138,15 +142,15 @@ func scanSettings(row interface{ Scan(dest ...any) error }) (Settings, error) {
 	return st, nil
 }
 
-const userSettingsColumns = `user_id,theme,accent,digest_on,digest_time,remind_default,week_start,default_category_id,tg_bot,tg_chat,tg_connected,tg_token,seq,updated_at`
+const userSettingsColumns = `user_id,theme,accent,digest_on,digest_time,remind_default,phone_reminders,week_start,default_category_id,tg_bot,tg_chat,tg_connected,tg_token,seq,updated_at`
 
 func defaultSettings(userID int64) Settings {
 	uid := userID
-	return Settings{ID: userID, Theme: "near-black", Accent: "white", DigestOn: true, DigestTime: "08:30", RemindDefault: true, WeekStart: 6, TgBot: "", TgChat: "", UserID: &uid}
+	return Settings{ID: userID, Theme: "near-black", Accent: "white", DigestOn: true, DigestTime: "08:30", RemindDefault: true, PhoneReminders: true, WeekStart: 6, TgBot: "", TgChat: "", UserID: &uid}
 }
 
 func ensureUserSettingsTx(exec func(q string, args ...any) (sql.Result, error), userID int64) error {
-	_, err := exec(`INSERT OR IGNORE INTO user_settings(user_id,theme,accent,digest_on,digest_time,remind_default,week_start,tg_bot,tg_chat,tg_connected,seq,updated_at) VALUES(?,'near-black','white',1,'08:30',1,6,'','',0,0,'')`, userID)
+	_, err := exec(`INSERT OR IGNORE INTO user_settings(user_id,theme,accent,digest_on,digest_time,remind_default,phone_reminders,week_start,tg_bot,tg_chat,tg_connected,seq,updated_at) VALUES(?,'near-black','white',1,'08:30',1,1,6,'','',0,0,'')`, userID)
 	return err
 }
 
@@ -154,7 +158,7 @@ func (s *Store) GetSettings(userID int64) (Settings, error) {
 	if err := ensureUserSettingsTx(func(q string, args ...any) (sql.Result, error) { return s.DB.Exec(q, args...) }, userID); err != nil {
 		return Settings{}, err
 	}
-	row := s.DB.QueryRow(`SELECT ` + userSettingsColumns + ` FROM user_settings WHERE user_id=?`, userID)
+	row := s.DB.QueryRow(`SELECT `+userSettingsColumns+` FROM user_settings WHERE user_id=?`, userID)
 	st, err := scanSettings(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return defaultSettings(userID), nil
@@ -186,7 +190,7 @@ func (s *Store) UpdateSettings(userID int64, p SettingsPatch) (PublicSettings, e
 	if err := ensureUserSettingsTx(exec, userID); err != nil {
 		return PublicSettings{}, err
 	}
-	row := tx.QueryRow(`SELECT ` + userSettingsColumns + ` FROM user_settings WHERE user_id=?`, userID)
+	row := tx.QueryRow(`SELECT `+userSettingsColumns+` FROM user_settings WHERE user_id=?`, userID)
 	cur, err := scanSettings(row)
 	if err != nil {
 		return PublicSettings{}, err
@@ -205,6 +209,9 @@ func (s *Store) UpdateSettings(userID int64, p SettingsPatch) (PublicSettings, e
 	}
 	if p.RemindDefault != nil {
 		cur.RemindDefault = *p.RemindDefault
+	}
+	if p.PhoneReminders != nil {
+		cur.PhoneReminders = *p.PhoneReminders
 	}
 	if p.WeekStart != nil {
 		cur.WeekStart = *p.WeekStart
@@ -233,12 +240,21 @@ func (s *Store) UpdateSettings(userID int64, p SettingsPatch) (PublicSettings, e
 	if cur.RemindDefault {
 		remindDef = 1
 	}
-	_, err = tx.Exec(`UPDATE user_settings SET theme=?,accent=?,digest_on=?,digest_time=?,remind_default=?,week_start=?,default_category_id=?,seq=?,updated_at=? WHERE user_id=?`,
-		cur.Theme, cur.Accent, digestOn, cur.DigestTime, remindDef, cur.WeekStart, cur.DefaultCategoryID, seq, nowStr, userID)
+	phoneReminders := 0
+	if cur.PhoneReminders {
+		phoneReminders = 1
+	}
+	_, err = tx.Exec(`UPDATE user_settings SET theme=?,accent=?,digest_on=?,digest_time=?,remind_default=?,phone_reminders=?,week_start=?,default_category_id=?,seq=?,updated_at=? WHERE user_id=?`,
+		cur.Theme, cur.Accent, digestOn, cur.DigestTime, remindDef, phoneReminders, cur.WeekStart, cur.DefaultCategoryID, seq, nowStr, userID)
 	if err != nil {
 		return PublicSettings{}, err
 	}
-	row = tx.QueryRow(`SELECT ` + userSettingsColumns + ` FROM user_settings WHERE user_id=?`, userID)
+	if !cur.PhoneReminders {
+		if _, err := tx.Exec(`DELETE FROM reminder_acks WHERE user_id=?`, userID); err != nil {
+			return PublicSettings{}, err
+		}
+	}
+	row = tx.QueryRow(`SELECT `+userSettingsColumns+` FROM user_settings WHERE user_id=?`, userID)
 	st, err := scanSettings(row)
 	if err != nil {
 		return PublicSettings{}, err

@@ -1,15 +1,16 @@
 import { QueryClient, dehydrate, hydrate, type DehydratedState } from '@tanstack/react-query';
-import { db, getLastSeq } from './db';
+import { db, getLastSeq, scopedKey, setLastSeq } from './db';
+import { currentOfflineScope } from './offline';
 
 export const CACHE_KEY = 'tasks-cache';
-export const BUSTER = 'donelog-v1';
+export const BUSTER = 'donelog-v2';
 
 export function createQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
       queries: {
         staleTime: 30_000,
-        gcTime: 7 * 24 * 60 * 60_000,
+        gcTime: 7 * 24 * 60 * 60 * 1000,
         retry: 1,
         refetchOnWindowFocus: false,
       },
@@ -19,56 +20,97 @@ export function createQueryClient(): QueryClient {
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let saveScope: string | null = null;
 
-export async function persistCacheNow(client: QueryClient): Promise<void> {
+function cacheSnapshot(client: QueryClient): DehydratedState {
+  return dehydrate(client, { shouldDehydrateQuery: (q) => {
+    const k = q.queryKey[0];
+    return k === 'tasks' || k === 'categories' || k === 'activity' || k === 'settings';
+  } });
+}
+
+export async function persistCacheNow(client: QueryClient, scope = currentOfflineScope()): Promise<boolean> {
+  if (!scope || currentOfflineScope() !== scope) return false;
   try {
-    const state = dehydrate(client, { shouldDehydrateQuery: (q) => {
-      const k = q.queryKey[0];
-      return k === 'tasks' || k === 'categories' || k === 'activity' || k === 'settings';
-    } });
-    const seq = await getLastSeq();
-    await db.queryCache.put({
-      key: CACHE_KEY,
-      state: JSON.stringify({ buster: BUSTER, seq, dehydrated: state }),
-      updated_at: new Date().toISOString(),
+    return await db.transaction('rw', db.queryCache, db.meta, async () => {
+      const seq = await getLastSeq(scope);
+      if (currentOfflineScope() !== scope) return false;
+      const state = cacheSnapshot(client);
+      if (currentOfflineScope() !== scope) return false;
+      await db.queryCache.put({
+        key: scopedKey(scope, CACHE_KEY),
+        state: JSON.stringify({ buster: BUSTER, seq, dehydrated: state }),
+        updated_at: new Date().toISOString(),
+      });
+      return currentOfflineScope() === scope;
     });
   } catch {
+    return false;
+  }
+}
+
+export async function persistCacheAndSeq(client: QueryClient, scope: string, seq: number): Promise<boolean> {
+  if (!scope || currentOfflineScope() !== scope) return false;
+  try {
+    return await db.transaction('rw', db.queryCache, db.meta, async () => {
+      if (currentOfflineScope() !== scope) return false;
+      const state = cacheSnapshot(client);
+      if (currentOfflineScope() !== scope) return false;
+      await db.queryCache.put({
+        key: scopedKey(scope, CACHE_KEY),
+        state: JSON.stringify({ buster: BUSTER, seq, dehydrated: state }),
+        updated_at: new Date().toISOString(),
+      });
+      await db.meta.put({ key: scopedKey(scope, 'last_seen_seq'), value: String(seq) });
+      return currentOfflineScope() === scope;
+    });
+  } catch {
+    return false;
   }
 }
 
 export function schedulePersist(client: QueryClient): void {
-  if (saveTimer) return;
+  const scope = currentOfflineScope();
+  if (!scope) return;
+  if (saveTimer) {
+    if (saveScope === scope) return;
+    clearTimeout(saveTimer);
+  }
+  saveScope = scope;
   saveTimer = setTimeout(() => {
     saveTimer = null;
-    void persistCacheNow(client);
+    saveScope = null;
+    void persistCacheNow(client, scope);
   }, 800);
 }
 
-export async function restoreCache(client: QueryClient): Promise<number> {
+async function rewindCursor(scope: string): Promise<number> {
+  if (currentOfflineScope() !== scope) return 0;
   try {
-    const row = await db.queryCache.get(CACHE_KEY);
-    if (!row) return await getLastSeq();
-    const payload = JSON.parse(row.state) as { buster?: string; seq?: number; dehydrated?: DehydratedState };
-    if (payload.buster !== BUSTER || !payload.dehydrated) return await getLastSeq();
-    hydrate(client, payload.dehydrated);
-    return typeof payload.seq === 'number' ? payload.seq : await getLastSeq();
+    await setLastSeq(0, scope);
   } catch {
-    try {
-      return await getLastSeq();
-    } catch {
-      return 0;
-    }
+    return 0;
   }
+  return 0;
 }
 
-
-export async function clearUserCache(client: QueryClient): Promise<void> {
+export async function restoreCache(client: QueryClient): Promise<number> {
+  const scope = currentOfflineScope();
+  if (!scope) return 0;
   try {
-    client.clear();
+    const row = await db.queryCache.get(scopedKey(scope, CACHE_KEY));
+    if (currentOfflineScope() !== scope) return 0;
+    if (!row) return rewindCursor(scope);
+    const payload = JSON.parse(row.state) as { buster?: string; seq?: number; dehydrated?: DehydratedState };
+    if (payload.buster !== BUSTER || !payload.dehydrated || !Number.isSafeInteger(payload.seq) || (payload.seq ?? -1) < 0) return rewindCursor(scope);
+    const cursor = await getLastSeq(scope);
+    if (currentOfflineScope() !== scope) return 0;
+    const seq = Math.min(cursor, payload.seq!);
+    if (cursor > seq) await setLastSeq(seq, scope);
+    if (currentOfflineScope() !== scope) return 0;
+    hydrate(client, payload.dehydrated);
+    return seq;
   } catch {
-  }
-  try {
-    await db.queryCache.delete(CACHE_KEY);
-  } catch {
+    return rewindCursor(scope);
   }
 }

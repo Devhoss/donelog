@@ -33,7 +33,7 @@ func TestDigestWithCategorizedTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	today := time.Now().In(store.Cairo).Format("2006-01-02")
+	today := time.Now().In(time.UTC).Format("2006-01-02")
 	if _, _, err := st.CreateTask(store.CreateInput{UserID: uid, Title: "Jog", CategoryID: &cat.ID, Priority: "flag", DueAt: &today}); err != nil {
 		t.Fatal(err)
 	}

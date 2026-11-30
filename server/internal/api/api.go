@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -23,21 +25,46 @@ import (
 )
 
 var PingInterval = 20 * time.Second
+var resetRandomRead = rand.Read
+var resetTelegramEnqueue = (*API).sendUserTelegram
 
 type API struct {
-	Store *store.Store
-	mu    sync.Mutex
-	subs  map[chan int64]struct{}
-	TG    *store.TelegramClient
+	Store                *store.Store
+	mu                   sync.Mutex
+	subs                 map[chan int64]struct{}
+	TG                   *store.TelegramClient
+	trustedProxies       []*net.IPNet
+	resetRequests        *rateLimiter
+	resetConfirmIP       *rateLimiter
+	resetConfirmUser     *rateLimiter
+	resetConfirmCode     *rateLimiter
+	telegramDeliveryMu   sync.Mutex
+	telegramDeliveryTail map[int64]chan struct{}
+	resetIssueMu         sync.Mutex
+	resetIssueTail       map[int64]chan struct{}
 }
 
 func New(st *store.Store) (*API, error) {
-	a := &API{Store: st, subs: make(map[chan int64]struct{}), TG: store.NewTelegramClient()}
+	trustedProxies, err := trustedProxiesFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("DONELOG_TRUSTED_PROXIES: %w", err)
+	}
+	a := &API{
+		Store:            st,
+		subs:             make(map[chan int64]struct{}),
+		TG:               store.NewTelegramClient(),
+		trustedProxies:   trustedProxies,
+		resetRequests:    newRateLimiter(resetRequestLimit, resetRateWindow, time.Now),
+		resetConfirmIP:   newRateLimiter(resetConfirmIPLimit, resetRateWindow, time.Now),
+		resetConfirmUser: newRateLimiter(resetConfirmUserLimit, resetRateWindow, time.Now),
+		resetConfirmCode: newRateLimiter(resetConfirmCodeLimit, resetRateWindow, time.Now),
+	}
 	st.OnWrite = a.broadcast
 	return a, nil
 }
 
-func hashPassword(pw string) (string, error) {
+// HashPassword creates the Argon2id hash shared by HTTP and CLI account recovery.
+func HashPassword(pw string) (string, error) {
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
@@ -46,7 +73,8 @@ func hashPassword(pw string) (string, error) {
 	return hex.EncodeToString(salt) + ":" + hex.EncodeToString(hash), nil
 }
 
-func verifyPassword(pw, stored string) bool {
+// VerifyPassword checks a password against an Argon2id hash in constant time.
+func VerifyPassword(pw, stored string) bool {
 	parts := strings.SplitN(stored, ":", 2)
 	if len(parts) != 2 {
 		return false
@@ -68,6 +96,9 @@ var (
 	usernameRe = regexp.MustCompile(`^[a-zA-Z0-9_]{3,24}$`)
 )
 
+// Unknown users still pay the Argon2 cost so login timing does not reveal account existence.
+const dummyPasswordHash = "00000000000000000000000000000000:0000000000000000000000000000000000000000000000000000000000000000"
+
 type userCtxKey struct{}
 
 func userFromRequest(r *http.Request) (store.User, bool) {
@@ -78,6 +109,47 @@ func userFromRequest(r *http.Request) (store.User, bool) {
 func hashToken(token string) string {
 	h := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(h[:])
+}
+
+func (a *API) sendUserTelegram(userID int64, operation, text string) {
+	a.telegramDeliveryMu.Lock()
+	if a.telegramDeliveryTail == nil {
+		a.telegramDeliveryTail = make(map[int64]chan struct{})
+	}
+	previous := a.telegramDeliveryTail[userID]
+	done := make(chan struct{})
+	a.telegramDeliveryTail[userID] = done
+	a.telegramDeliveryMu.Unlock()
+
+	go func() {
+		if previous != nil {
+			<-previous
+		}
+		defer func() {
+			a.telegramDeliveryMu.Lock()
+			if a.telegramDeliveryTail[userID] == done {
+				delete(a.telegramDeliveryTail, userID)
+			}
+			a.telegramDeliveryMu.Unlock()
+			close(done)
+		}()
+		settings, err := a.Store.GetSettings(userID)
+		if err != nil {
+			log.Printf("DoneLog Telegram %s failed for user %d: settings unavailable", operation, userID)
+			return
+		}
+		if !settings.TgConnected || settings.TgToken == nil || settings.TgChat == "" {
+			return
+		}
+		if err := a.TG.SendMessage(*settings.TgToken, settings.TgChat, text); err != nil {
+			status := 0
+			var telegramErr *store.TelegramError
+			if errors.As(err, &telegramErr) {
+				status = telegramErr.StatusCode
+			}
+			log.Printf("DoneLog Telegram %s failed for user %d (status=%d)", operation, userID, status)
+		}
+	}()
 }
 
 func (a *API) broadcast(seq int64) {
@@ -100,9 +172,9 @@ func (a *API) Handler() http.Handler {
 	return a.withCORS(a.routes())
 }
 
-// corsOriginSet is the allowlist of native app origins. Only the Capacitor
-// WebView origin is listed by default; the web app is served same-origin and
-// needs no CORS headers at all. No wildcard, no credentials.
+// corsOriginSet is the allowlist of native app origins and explicitly configured
+// separate web origins. No wildcard is accepted; credentials are allowed only
+// for an exact match.
 func corsOriginSet() map[string]struct{} {
 	raw := strings.TrimSpace(os.Getenv("DONELOG_CORS_ORIGINS"))
 	if raw == "" {
@@ -125,8 +197,9 @@ func (a *API) withCORS(next http.Handler) http.Handler {
 			w.Header().Add("Vary", "Origin")
 			if _, ok := allowed[origin]; ok {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
 				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Donelog-Account-ID")
 				w.Header().Set("Access-Control-Max-Age", "600")
 				if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 					w.WriteHeader(http.StatusNoContent)
@@ -154,6 +227,7 @@ func (a *API) routes() http.Handler {
 	mux.HandleFunc("PUT /api/me/timezone", a.requireAuth(a.updateTimezone))
 	mux.HandleFunc("GET /api/tasks", a.requireAuth(a.listTasks))
 	mux.HandleFunc("POST /api/tasks", a.requireAuth(a.createTask))
+	mux.HandleFunc("POST /api/reminders/ack", a.requireAuth(a.ackReminder))
 	mux.HandleFunc("GET /api/tasks/{id}", a.requireAuth(a.getTask))
 	mux.HandleFunc("PATCH /api/tasks/{id}", a.requireAuth(a.updateTask))
 	mux.HandleFunc("POST /api/attachments", a.requireAuth(a.uploadAttachment))
@@ -220,14 +294,13 @@ func (a *API) healthz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-func (a *API) issueSession(w http.ResponseWriter, user store.User, status int) {
-	a.issueSessionKind(w, user, status, store.SessionKindWeb, "")
+func (a *API) issueSession(w http.ResponseWriter, user store.User, passwordHash string, status int) {
+	a.issueSessionKind(w, user, passwordHash, status, store.SessionKindWeb, "")
 }
 
-// issueSessionKind creates the session row and returns the credential the
-// client can actually use: an httpOnly cookie for the web app, or a bearer
-// token (returned once) for the native app, whose WebView is a different origin.
-func (a *API) issueSessionKind(w http.ResponseWriter, user store.User, status int, kind, deviceLabel string) {
+// issueSessionKind creates the session row only while the verified password
+// hash is still current, then returns the credential the client can use.
+func (a *API) issueSessionKind(w http.ResponseWriter, user store.User, passwordHash string, status int, kind, deviceLabel string) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
@@ -239,8 +312,13 @@ func (a *API) issueSessionKind(w http.ResponseWriter, user store.User, status in
 		ttl = nativeSessionTTL
 	}
 	expires := time.Now().Add(ttl)
-	if err := a.Store.CreateSessionWithKind(hashToken(token), user.ID, expires, kind, deviceLabel); err != nil {
+	created, err := a.Store.CreateSessionWithKindIfPasswordHashMatches(hashToken(token), user.ID, passwordHash, expires, kind, deviceLabel)
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		return
+	}
+	if !created {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		return
 	}
 	body := map[string]any{"user": user}
@@ -251,6 +329,34 @@ func (a *API) issueSessionKind(w http.ResponseWriter, user store.User, status in
 		http.SetCookie(w, &http.Cookie{Name: "donelog_session", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Expires: expires})
 	}
 	writeJSON(w, status, body)
+}
+
+func (a *API) issuePasswordReset(userID int64, token string) error {
+	a.resetIssueMu.Lock()
+	if a.resetIssueTail == nil {
+		a.resetIssueTail = make(map[int64]chan struct{})
+	}
+	previous := a.resetIssueTail[userID]
+	done := make(chan struct{})
+	a.resetIssueTail[userID] = done
+	a.resetIssueMu.Unlock()
+
+	if previous != nil {
+		<-previous
+	}
+	defer func() {
+		a.resetIssueMu.Lock()
+		if a.resetIssueTail[userID] == done {
+			delete(a.resetIssueTail, userID)
+		}
+		a.resetIssueMu.Unlock()
+		close(done)
+	}()
+	if err := a.Store.RequestPasswordReset(userID, hashToken(token)); err != nil {
+		return err
+	}
+	resetTelegramEnqueue(a, userID, "reset delivery", fmt.Sprintf("Your DoneLog password reset code is:\n\n<code>%s</code>\n\nIt expires in one hour. If you did not request this, ignore this message.", token))
+	return nil
 }
 
 func (a *API) resetRequest(w http.ResponseWriter, r *http.Request) {
@@ -266,22 +372,30 @@ func (a *API) resetRequest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "identifier required"})
 		return
 	}
+	ip := a.clientIP(r)
+	identifierKey := hashToken(strings.ToLower(identifier))
+	if !a.resetRequests.Allow("ip:"+ip) || !a.resetRequests.Allow("identifier:"+identifierKey) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
 	user, _, err := a.Store.GetUserByIdentifier(identifier)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
 	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+	if _, err := resetRandomRead(raw); err != nil {
+		log.Printf("DoneLog password reset request failed for user %d: random source unavailable", user.ID)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
 	token := hex.EncodeToString(raw)
-	if err := a.Store.RequestPasswordReset(user.ID, hashToken(token)); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+	if err := a.issuePasswordReset(user.ID, token); err != nil {
+		log.Printf("DoneLog password reset request failed for user %d: reset storage unavailable", user.ID)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reset_token": token})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (a *API) resetConfirm(w http.ResponseWriter, r *http.Request) {
@@ -293,19 +407,51 @@ func (a *API) resetConfirm(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
+	tokenHash := hashToken(strings.TrimSpace(body.Token))
+	if !a.resetConfirmIP.Allow("ip:"+a.clientIP(r)) || !a.resetConfirmCode.Allow("code:"+tokenHash) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or expired reset code"})
+		return
+	}
+	userID, err := a.Store.PasswordResetUserID(tokenHash)
+	if err != nil {
+		if errors.Is(err, store.ErrBadRequest) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or expired reset code"})
+			return
+		}
+		writeErr(w, err)
+		return
+	}
+	if !a.resetConfirmUser.Allow("user:" + strconv.FormatInt(userID, 10)) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or expired reset code"})
+		return
+	}
 	if len(body.Password) < 8 {
+		if err := a.Store.RecordFailedPasswordReset(tokenHash); err != nil {
+			if errors.Is(err, store.ErrBadRequest) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or expired reset code"})
+				return
+			}
+			writeErr(w, err)
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password too short"})
 		return
 	}
-	hash, err := hashPassword(body.Password)
+	hash, err := HashPassword(body.Password)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
-	if err := a.Store.ConfirmPasswordReset(hashToken(strings.TrimSpace(body.Token)), hash); err != nil {
+	confirmedUserID, err := a.Store.ConfirmPasswordReset(tokenHash, hash)
+	if err != nil {
+		if errors.Is(err, store.ErrBadRequest) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid or expired reset code"})
+			return
+		}
 		writeErr(w, err)
 		return
 	}
+	a.sendUserTelegram(confirmedUserID, "reset notification", store.PasswordResetNotification)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -335,7 +481,7 @@ func (a *API) signup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password too short"})
 		return
 	}
-	hash, err := hashPassword(body.Password)
+	hash, err := HashPassword(body.Password)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
@@ -346,10 +492,10 @@ func (a *API) signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Native {
-		a.issueSessionKind(w, user, http.StatusCreated, store.SessionKindNative, nativeLabel(body.DeviceLabel))
+		a.issueSessionKind(w, user, hash, http.StatusCreated, store.SessionKindNative, nativeLabel(body.DeviceLabel))
 		return
 	}
-	a.issueSession(w, user, http.StatusCreated)
+	a.issueSession(w, user, hash, http.StatusCreated)
 }
 
 func nativeLabel(label string) string {
@@ -380,7 +526,13 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user, hash, err := a.Store.GetUserByIdentifier(identifier)
-	if err != nil || !verifyPassword(body.Password, hash) {
+	passwordOK := false
+	if err == nil {
+		passwordOK = VerifyPassword(body.Password, hash)
+	} else {
+		_ = VerifyPassword(body.Password, dummyPasswordHash)
+	}
+	if err != nil || !passwordOK {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		return
 	}
@@ -389,10 +541,10 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Native {
-		a.issueSessionKind(w, user, http.StatusOK, store.SessionKindNative, nativeLabel(body.DeviceLabel))
+		a.issueSessionKind(w, user, hash, http.StatusOK, store.SessionKindNative, nativeLabel(body.DeviceLabel))
 		return
 	}
-	a.issueSession(w, user, http.StatusOK)
+	a.issueSession(w, user, hash, http.StatusOK)
 }
 
 func (a *API) authState(w http.ResponseWriter, r *http.Request) {
@@ -482,6 +634,13 @@ func (a *API) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
+		if !native {
+			accountID, err := strconv.ParseInt(r.Header.Get("X-Donelog-Account-ID"), 10, 64)
+			if err != nil || accountID <= 0 || accountID != user.ID {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+		}
 		ctx := context.WithValue(r.Context(), userCtxKey{}, user)
 		next(w, r.WithContext(ctx))
 	}
@@ -504,6 +663,7 @@ type createReq struct {
 	DueAt              *string `json:"due_at"`
 	DueTime            *string `json:"due_time"`
 	Recurrence         string  `json:"recurrence"`
+	RecurrenceAnchor   *string `json:"recurrence_anchor"`
 	RemindAt           *string `json:"remind_at"`
 	ReminderEnabled    *bool   `json:"reminder_enabled"`
 	ReminderOffsetDays *int    `json:"reminder_offset_days"`
@@ -526,7 +686,8 @@ func (a *API) createTask(w http.ResponseWriter, r *http.Request) {
 		UserID:     user.ID,
 		ClientOpID: body.ClientOpID, Title: body.Title, CategoryID: body.CategoryID, Notes: body.Notes,
 		Priority: body.Priority, DueAt: body.DueAt, DueTime: body.DueTime, Recurrence: body.Recurrence,
-		RemindAt: body.RemindAt, ReminderEnabled: body.ReminderEnabled, ReminderOffsetDays: body.ReminderOffsetDays,
+		RecurrenceAnchor: body.RecurrenceAnchor,
+		RemindAt:         body.RemindAt, ReminderEnabled: body.ReminderEnabled, ReminderOffsetDays: body.ReminderOffsetDays,
 		Location: body.Location, LocationURL: body.LocationURL,
 	})
 	if err != nil {
@@ -632,6 +793,30 @@ func (a *API) updateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"task": t})
+}
+
+type reminderAckReq struct {
+	TaskID     int64  `json:"task_id"`
+	RemindAt   string `json:"remind_at"`
+	ClientOpID string `json:"client_op_id"`
+}
+
+func (a *API) ackReminder(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	var body reminderAckReq
+	if err := decodeBody(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if _, err := a.Store.AckReminder(user.ID, body.TaskID, body.RemindAt, body.ClientOpID); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (a *API) transition(action string) http.HandlerFunc {

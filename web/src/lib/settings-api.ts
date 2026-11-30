@@ -1,4 +1,4 @@
-import { noteStatus, requestInit, url } from './api';
+import { assertAuthCurrent, captureAuth, noteStatus, requestInit, url } from './api';
 import { resolveTimezone } from './timezone';
 import type { AccentName, Category, ThemeName } from './types';
 
@@ -9,6 +9,7 @@ export interface LiveSettings {
   digest_on: boolean;
   digest_time: string;
   remind_default: boolean;
+  phone_reminders: boolean;
   week_start: number;
   default_category_id: number | null;
   tg_bot: string;
@@ -23,6 +24,7 @@ export interface SettingsPatch {
   digest_on?: boolean;
   digest_time?: string;
   remind_default?: boolean;
+  phone_reminders?: boolean;
   week_start?: number;
   default_category_id?: number | null;
 }
@@ -38,15 +40,27 @@ export class SettingsApiError extends Error {
 }
 
 async function reqJSON<T>(path: string, init?: RequestInit): Promise<T> {
-  // Shared init: cookie on web, bearer token on native (a different origin).
-  const res = await fetch(url(path), requestInit(init));
-  if (!res.ok) {
-    const text = await res.text().catch(() => '');
-    noteStatus(res.status);
-    throw new SettingsApiError(res.status, text);
+  const auth = captureAuth();
+  try {
+    const res = await fetch(url(path), requestInit(init, auth));
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      assertAuthCurrent(auth);
+      noteStatus(res.status, auth);
+      throw new SettingsApiError(res.status, text);
+    }
+    if (res.status === 204) {
+      assertAuthCurrent(auth);
+      return undefined as T;
+    }
+    const data = await res.json();
+    assertAuthCurrent(auth);
+    return data;
+  } catch (error) {
+    if (error instanceof SettingsApiError) throw error;
+    assertAuthCurrent(auth);
+    throw error;
   }
-  if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
 }
 
 export function normalizeSettings(raw: unknown): LiveSettings {
@@ -61,6 +75,7 @@ export function normalizeSettings(raw: unknown): LiveSettings {
     digest_on: !!r.digest_on,
     digest_time: (r.digest_time as string) ?? '08:30',
     remind_default: remind,
+    phone_reminders: r.phone_reminders !== false,
     week_start: Number.isFinite(weekStart) ? weekStart : 6,
     default_category_id: typeof defCat === 'number' ? defCat : null,
     tg_bot: (r.tg_bot as string) ?? '',
@@ -78,11 +93,12 @@ export function buildAccentPatch(accent: AccentName): SettingsPatch {
   return { accent };
 }
 
-export function buildReminderPatch(patch: { digest_on?: boolean; digest_time?: string; remind_default?: boolean }): SettingsPatch {
+export function buildReminderPatch(patch: { digest_on?: boolean; digest_time?: string; remind_default?: boolean; phone_reminders?: boolean }): SettingsPatch {
   const out: SettingsPatch = {};
   if (patch.digest_on !== undefined) out.digest_on = patch.digest_on;
   if (patch.digest_time !== undefined) out.digest_time = patch.digest_time;
   if (patch.remind_default !== undefined) out.remind_default = patch.remind_default;
+  if (patch.phone_reminders !== undefined) out.phone_reminders = patch.phone_reminders;
   return out;
 }
 
@@ -98,7 +114,7 @@ export function validateTelegram(token: string, chatId: string): string | null {
   const c = chatId.trim();
   if (!t) return 'Bot token is required.';
   if (!t.includes(':')) return 'Bot token must look like 123456:ABC-DEF… (no colon found).';
-  if (c && !/^\d+$/.test(c)) return 'Chat ID must be numeric (e.g. 88421207) — or leave it empty to auto-detect after /start.';
+  if (c && !/^\d+$/.test(c)) return 'Chat ID must be numeric — or leave it empty to auto-detect after /start.';
   return null;
 }
 
@@ -136,21 +152,43 @@ export const settingsApi = {
 };
 
 export async function fetchExportJson(): Promise<Blob> {
-  const res = await fetch(url('api/export.json'), requestInit());
-  if (!res.ok) {
-    noteStatus(res.status);
-    throw new SettingsApiError(res.status, await res.text().catch(() => ''));
+  const auth = captureAuth();
+  try {
+    const res = await fetch(url('api/export.json'), requestInit(undefined, auth));
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      assertAuthCurrent(auth);
+      noteStatus(res.status, auth);
+      throw new SettingsApiError(res.status, text);
+    }
+    const blob = await res.blob();
+    assertAuthCurrent(auth);
+    return blob;
+  } catch (error) {
+    if (error instanceof SettingsApiError) throw error;
+    assertAuthCurrent(auth);
+    throw error;
   }
-  return res.blob();
 }
 
 export async function fetchMarkdown(month: string): Promise<string> {
-  const res = await fetch(url(`api/export/markdown?month=${encodeURIComponent(month)}`), requestInit());
-  if (!res.ok) {
-    noteStatus(res.status);
-    throw new SettingsApiError(res.status, await res.text().catch(() => ''));
+  const auth = captureAuth();
+  try {
+    const res = await fetch(url(`api/export/markdown?month=${encodeURIComponent(month)}`), requestInit(undefined, auth));
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      assertAuthCurrent(auth);
+      noteStatus(res.status, auth);
+      throw new SettingsApiError(res.status, text);
+    }
+    const text = await res.text();
+    assertAuthCurrent(auth);
+    return text;
+  } catch (error) {
+    if (error instanceof SettingsApiError) throw error;
+    assertAuthCurrent(auth);
+    throw error;
   }
-  return res.text();
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {

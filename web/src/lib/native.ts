@@ -3,6 +3,7 @@ import { Preferences } from '@capacitor/preferences';
 
 const SERVER_URL_KEY = 'donelog.server_url';
 const AUTH_TOKEN_KEY = 'donelog.auth_token';
+const AUTH_TOKEN_WRITE_KEY = 'donelog.auth_token_write';
 
 // The native app is a different origin from the server (Capacitor serves the
 // bundle from https://localhost), so it stores its own server address and
@@ -36,12 +37,8 @@ export async function readStoredServerUrl(): Promise<string | null> {
 }
 
 export async function writeStoredServerUrl(url: string | null): Promise<void> {
-  try {
-    if (!url) await Preferences.remove({ key: SERVER_URL_KEY });
-    else await Preferences.set({ key: SERVER_URL_KEY, value: url });
-  } catch {
-    /* storage unavailable — the URL still works for this run */
-  }
+  if (!url) await Preferences.remove({ key: SERVER_URL_KEY });
+  else await Preferences.set({ key: SERVER_URL_KEY, value: url });
 }
 
 export async function readStoredToken(): Promise<string | null> {
@@ -54,12 +51,18 @@ export async function readStoredToken(): Promise<string | null> {
 }
 
 export async function writeStoredToken(token: string | null): Promise<void> {
-  try {
-    if (!token) await Preferences.remove({ key: AUTH_TOKEN_KEY });
-    else await Preferences.set({ key: AUTH_TOKEN_KEY, value: token });
-  } catch {
-    /* ignore */
-  }
+  if (!token) await Preferences.removeSync({ key: AUTH_TOKEN_KEY });
+  else await Preferences.setSync({ key: AUTH_TOKEN_KEY, value: token });
+}
+
+export async function readStoredTokenWrite(): Promise<string | null> {
+  const { value } = await Preferences.get({ key: AUTH_TOKEN_WRITE_KEY });
+  return value;
+}
+
+export async function writeStoredTokenWrite(marker: string | null): Promise<void> {
+  if (!marker) await Preferences.removeSync({ key: AUTH_TOKEN_WRITE_KEY });
+  else await Preferences.setSync({ key: AUTH_TOKEN_WRITE_KEY, value: marker });
 }
 
 // Only an https:// address is accepted: the app requires a publicly trusted

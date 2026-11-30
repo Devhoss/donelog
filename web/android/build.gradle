@@ -24,6 +24,20 @@ allprojects {
     }
 }
 
+// Kotlin 1.8 merged the JDK 7/8 extensions into kotlin-stdlib, but the
+// generated Cordova module's older AndroidX graph still requests the split
+// artifacts. Substitute only those artifacts so regeneration stays durable.
+project(':capacitor-cordova-android-plugins') {
+    configurations.configureEach {
+        resolutionStrategy {
+            dependencySubstitution {
+                substitute module('org.jetbrains.kotlin:kotlin-stdlib-jdk7') using module('org.jetbrains.kotlin:kotlin-stdlib:1.8.22')
+                substitute module('org.jetbrains.kotlin:kotlin-stdlib-jdk8') using module('org.jetbrains.kotlin:kotlin-stdlib:1.8.22')
+            }
+        }
+    }
+}
+
 task clean(type: Delete) {
     delete rootProject.buildDir
 }

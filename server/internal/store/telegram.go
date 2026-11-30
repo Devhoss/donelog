@@ -169,6 +169,19 @@ func (c *TelegramClient) SendMessage(token, chatID, text string) error {
 	return nil
 }
 
+const PasswordResetNotification = "Your DoneLog password was changed and all sessions were revoked. If this was not you, contact your server administrator immediately."
+
+func (s *Store) NotifyPasswordReset(userID int64, tg Sender) error {
+	settings, err := s.GetSettings(userID)
+	if err != nil {
+		return err
+	}
+	if !settings.TgConnected || settings.TgToken == nil || settings.TgChat == "" {
+		return nil
+	}
+	return tg.SendMessage(*settings.TgToken, settings.TgChat, PasswordResetNotification)
+}
+
 type Sender interface {
 	SendMessage(token, chatID, text string) error
 }
@@ -218,7 +231,7 @@ func (s *Store) ConnectTelegram(userID int64, token, chatID string, tg *Telegram
 	if _, err := tx.Exec(`UPDATE user_settings SET tg_token=?,tg_bot=?,tg_chat=?,tg_connected=1,seq=?,updated_at=? WHERE user_id=?`, token, bot, chatID, seq, nowStr, userID); err != nil {
 		return PublicSettings{}, err
 	}
-	row := tx.QueryRow(`SELECT ` + userSettingsColumns + ` FROM user_settings WHERE user_id=?`, userID)
+	row := tx.QueryRow(`SELECT `+userSettingsColumns+` FROM user_settings WHERE user_id=?`, userID)
 	st, err := scanSettings(row)
 	if err != nil {
 		return PublicSettings{}, err
@@ -249,7 +262,7 @@ func (s *Store) DisconnectTelegram(userID int64) (PublicSettings, error) {
 	if _, err := tx.Exec(`UPDATE user_settings SET tg_token=NULL,tg_connected=0,seq=?,updated_at=? WHERE user_id=?`, seq, nowStr, userID); err != nil {
 		return PublicSettings{}, err
 	}
-	row := tx.QueryRow(`SELECT ` + userSettingsColumns + ` FROM user_settings WHERE user_id=?`, userID)
+	row := tx.QueryRow(`SELECT `+userSettingsColumns+` FROM user_settings WHERE user_id=?`, userID)
 	st, err := scanSettings(row)
 	if err != nil {
 		return PublicSettings{}, err

@@ -208,6 +208,7 @@ func TestLegacySettingsRowCopiedToOwner(t *testing.T) {
   digest_on INTEGER NOT NULL DEFAULT 1,
   digest_time TEXT NOT NULL DEFAULT '08:30',
   remind_default INTEGER NOT NULL DEFAULT 1,
+  phone_reminders INTEGER NOT NULL DEFAULT 1,
   week_start INTEGER NOT NULL DEFAULT 6,
   default_category_id INTEGER REFERENCES categories(id),
   tg_bot TEXT NOT NULL DEFAULT '',

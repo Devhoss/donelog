@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setAuthToken } from './api';
 import {
   buildAccentPatch,
   buildLocalePatch,
@@ -12,6 +13,7 @@ import {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  setAuthToken(null);
 });
 
 function jsonResponse(body: unknown, ok = true, status = 200): Response {
@@ -48,8 +50,8 @@ describe('settings PUT payload shapes (live API contract)', () => {
       remind_default: true,
       week_start: 6,
       default_category_id: 2,
-      tg_bot: '@hoss_donelog_bot',
-      tg_chat: '88421207',
+      tg_bot: '@example_bot',
+      tg_chat: '100000001',
       tg_connected: true,
       seq: 42,
     });
@@ -63,24 +65,24 @@ describe('settings PUT payload shapes (live API contract)', () => {
   });
 
   it('telegram connect body is exactly { token, chat_id }', () => {
-    expect(buildTelegramConnectBody('123456:ABC', '88421207')).toEqual({ token: '123456:ABC', chat_id: '88421207' });
+    expect(buildTelegramConnectBody('123456:ABC', '100000001')).toEqual({ token: '123456:ABC', chat_id: '100000001' });
   });
 
   it('telegram validation: token must contain a colon, chat must be numeric', () => {
-    expect(validateTelegram('123456:ABC', '88421207')).toBeNull();
-    expect(validateTelegram('', '88421207')).toMatch(/required/i);
-    expect(validateTelegram('123456ABC', '88421207')).toMatch(/colon/i);
+    expect(validateTelegram('123456:ABC', '100000001')).toBeNull();
+    expect(validateTelegram('', '100000001')).toMatch(/required/i);
+    expect(validateTelegram('123456ABC', '100000001')).toMatch(/colon/i);
     expect(validateTelegram('123456:ABC', '')).toBeNull();
     expect(validateTelegram('123456:ABC', '12ab')).toMatch(/numeric/i);
   });
 
   it('telegram validation: trims input and rejects whitespace-only', () => {
-    expect(validateTelegram('  123456:ABC  ', ' 88421207 ')).toBeNull();
-    expect(validateTelegram('   ', '88421207')).toMatch(/required/i);
+    expect(validateTelegram('  123456:ABC  ', ' 100000001 ')).toBeNull();
+    expect(validateTelegram('   ', '100000001')).toMatch(/required/i);
     expect(validateTelegram('123456:ABC', '   ')).toBeNull();
     expect(validateTelegram('123456:ABC', '88421 207')).toMatch(/numeric/i);
-    expect(validateTelegram('123456:ABC', '-88421207')).toMatch(/numeric/i);
-    expect(buildTelegramConnectBody(' 123456:ABC ', ' 88421207 ')).toEqual({ token: '123456:ABC', chat_id: '88421207' });
+    expect(validateTelegram('123456:ABC', '-100000001')).toMatch(/numeric/i);
+    expect(buildTelegramConnectBody(' 123456:ABC ', ' 100000001 ')).toEqual({ token: '123456:ABC', chat_id: '100000001' });
   });
 
   it('PUT round-trips the exact patch body through fetch', async () => {
@@ -99,6 +101,19 @@ describe('settings PUT payload shapes (live API contract)', () => {
     expect(JSON.parse(calls[0].body)).toEqual({ theme: 'paper' });
   });
 
+  it('rejects a successful settings response from an earlier credential generation', async () => {
+    let finishRequest!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => { finishRequest = resolve; });
+    vi.stubGlobal('fetch', vi.fn(() => response));
+    setAuthToken('old-token');
+
+    const pending = settingsApi.put(buildThemePatch('paper'));
+    setAuthToken('new-token');
+    finishRequest(jsonResponse({ settings: { theme: 'paper', accent: 'blue' } }));
+
+    await expect(pending).rejects.toThrow('Credentials changed during request.');
+  });
+
   it('telegram connect POSTs to the pairing endpoint and surfaces errors', async () => {
     const calls: string[] = [];
     vi.stubGlobal(
@@ -108,7 +123,7 @@ describe('settings PUT payload shapes (live API contract)', () => {
         return jsonResponse({ error: 'telegram: bad token' }, false, 502);
       }),
     );
-    await expect(settingsApi.telegramConnect('123456:ABC', '88421207')).rejects.toThrow();
+    await expect(settingsApi.telegramConnect('123456:ABC', '100000001')).rejects.toThrow();
     expect(calls[0]).toContain('api/settings/telegram/connect');
   });
 

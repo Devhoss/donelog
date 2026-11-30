@@ -51,7 +51,7 @@ func (s *Store) Review(userID int64, rangeStr string, now time.Time) (ReviewResu
 		rangeStr = "month"
 	}
 	res.Range = rangeStr
-	loc := s.Location()
+	loc := s.LocationForUser(userID)
 	nowCairo := now.In(loc)
 	var start, end time.Time
 	var useRange bool
@@ -142,8 +142,9 @@ func (s *Store) Review(userID int64, rangeStr string, now time.Time) (ReviewResu
 		}
 		days := 0
 		if ct, err := time.Parse(time.RFC3339, created); err == nil {
-			cDate := time.Date(ct.In(loc).Year(), ct.In(loc).Month(), ct.In(loc).Day(), 0, 0, 0, 0, loc)
-			tDate := time.Date(nowCairo.Year(), nowCairo.Month(), nowCairo.Day(), 0, 0, 0, 0, loc)
+			createdLocal := ct.In(loc)
+			cDate := time.Date(createdLocal.Year(), createdLocal.Month(), createdLocal.Day(), 0, 0, 0, 0, time.UTC)
+			tDate := time.Date(nowCairo.Year(), nowCairo.Month(), nowCairo.Day(), 0, 0, 0, 0, time.UTC)
 			days = int(tDate.Sub(cDate).Hours() / 24)
 			if days < 0 {
 				days = 0

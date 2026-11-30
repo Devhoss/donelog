@@ -199,6 +199,14 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 	if _, ok := raw["remind_default"]; ok {
 		boolField("remind_default", &patch.RemindDefault)
 	}
+	if v, ok := raw["phone_reminders"]; ok {
+		var b *bool
+		if err := json.Unmarshal(v, &b); err != nil || b == nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid phone_reminders"})
+			return
+		}
+		patch.PhoneReminders = b
+	}
 	if v, ok := raw["week_start"]; ok {
 		ws, err := store.ParseWeekStartField(v)
 		if err != nil {

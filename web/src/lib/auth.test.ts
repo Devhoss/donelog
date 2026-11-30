@@ -12,6 +12,16 @@ describe('signup validation', () => {
   it('rejects invalid email', () => {
     expect(validateSignup({ email: 'nope', username: 'alice', password: 'longpass1', confirm: 'longpass1' })).toMatch(/valid email/i);
   });
+  it.each(['alice.name', 'alice:name', 'alice-name', 'ab', 'abcdefghijklmnopqrstuvwxy'])(
+    'rejects username %s outside the server contract',
+    (username) => {
+      expect(validateSignup({ email: 'a@b.co', username, password: 'longpass1', confirm: 'longpass1' })).toMatch(/3–24 characters.*letters, numbers, underscores/i);
+    },
+  );
+  it('accepts the server username boundaries', () => {
+    expect(validateSignup({ email: 'a@b.co', username: 'a_1', password: 'longpass1', confirm: 'longpass1' })).toBeNull();
+    expect(validateSignup({ email: 'a@b.co', username: 'abcdefghijklmnopqrstuvwx', password: 'longpass1', confirm: 'longpass1' })).toBeNull();
+  });
   it('accepts valid input', () => {
     expect(validateSignup({ email: 'a@b.co', username: 'alice', password: 'longpass1', confirm: 'longpass1' })).toBeNull();
   });
@@ -27,19 +37,19 @@ describe('normalizeMe + timezone fallback', () => {
     expect(normalizeMe({ user: { id: 1, email: 'a@b.co', username: 'alice', timezone: 'UTC' } }))
       .toEqual({ id: 1, email: 'a@b.co', username: 'alice', timezone: 'UTC' });
   });
-  it('falls back to Africa/Cairo when timezone missing', () => {
-    expect(normalizeMe({ user: { email: 'a@b.co', username: 'alice' } })?.timezone).toBe('Africa/Cairo');
-    expect(normalizeUser({ username: 'alice' })?.timezone).toBe('Africa/Cairo');
+  it('falls back to UTC when timezone missing', () => {
+    expect(normalizeMe({ user: { email: 'a@b.co', username: 'alice' } })?.timezone).toBe('UTC');
+    expect(normalizeUser({ username: 'alice' })?.timezone).toBe('UTC');
   });
   it('falls back on invalid timezone string', () => {
-    expect(normalizeMe({ user: { username: 'alice', timezone: 'Mars/Olympus' } })?.timezone).toBe('Africa/Cairo');
+    expect(normalizeMe({ user: { username: 'alice', timezone: 'Mars/Olympus' } })?.timezone).toBe('UTC');
   });
   it('returns null on empty payloads', () => {
     expect(normalizeMe(null)).toBeNull();
     expect(normalizeMe({})).toBeNull();
   });
-  it('normalizeSettings falls back to Africa/Cairo when timezone missing', () => {
-    expect(normalizeSettings({}) ).toMatchObject({ timezone: 'Africa/Cairo' });
+  it('normalizeSettings falls back to UTC when timezone missing', () => {
+    expect(normalizeSettings({}) ).toMatchObject({ timezone: 'UTC' });
     expect(normalizeSettings({ timezone: 'Europe/London' })).toMatchObject({ timezone: 'Europe/London' });
   });
 });

@@ -1,5 +1,4 @@
 /* DoneLog — near-black ledger surface.
-   Tokens per E:\dev\.hermes\donelog-designs\03-design-system.html.
    Layout (.app shell) rebuilt for the desktop rail: sidebar >=720px,
    bottom tab bar <720px. Modal/drawer/field/button classes are shared
    with Review / Settings / TaskDrawer / ExportModal. */
@@ -131,8 +130,8 @@ button{cursor:pointer;background:none;border:0;color:inherit}
 .tog.time-on{color:var(--info);border-color:color-mix(in srgb,var(--info) 45%,transparent);background:color-mix(in srgb,var(--info) 10%,transparent)}
 .logout-btn{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 40%,transparent);background:color-mix(in srgb,var(--danger) 8%,transparent)}
 .logout-btn:hover{background:color-mix(in srgb,var(--danger) 14%,transparent)}
-.logout-confirm{margin-top:14px;padding:14px;border:1px solid var(--line);border-radius:var(--r-m);background:var(--ink-2)}
-.logout-confirm p{margin:0 0 12px;font-size:13.5px}
+.logout-confirm,.legacy-confirm{margin-top:14px;padding:14px;border:1px solid var(--line);border-radius:var(--r-m);background:var(--ink-2)}
+.logout-confirm p,.legacy-confirm p{margin:0 0 12px;font-size:13.5px}
 .topbar .new-item,.topbar .shortcuts-btn{flex:none}
 @media (max-width:1023px){.topbar .new-item,.topbar .shortcuts-btn{display:none}}
 .sync{display:inline-flex;align-items:center;gap:7px;padding:5px 10px;border-radius:999px;border:1px solid var(--line);
@@ -160,7 +159,7 @@ button{cursor:pointer;background:none;border:0;color:inherit}
 .cap-hl mark.k-recurrence{color:#BF5AF2}
 .cap-hl mark.k-flag{color:var(--danger)}
 .cap-hl mark.k-remind{color:var(--info)}
-.cap-ta{position:relative;width:100%;background:none;color:transparent;caret-color:var(--text);resize:none;overflow-y:auto;min-height:28px}
+.cap-ta{display:block;position:relative;width:100%;background:none;color:transparent;caret-color:var(--text);resize:none;overflow-y:auto;min-height:28px}
 .cap-ta::placeholder{color:var(--faint)}
 .cap-ta:focus{outline:none}
 .cap-ta:focus-visible{outline:none}

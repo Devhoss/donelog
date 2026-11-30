@@ -4,6 +4,8 @@ import { api } from '../lib/api';
 import { catColor, daysOpen } from '../components/TaskRow';
 import { TaskDrawer } from '../components/TaskDrawer';
 import type { Task } from '../lib/types';
+import { useUser } from '../lib/user';
+import { dateKeyInZone, fmtUserTime, monthKeyInZone, todayInZone } from '../lib/timezone';
 
 type LogKind = 'done' | 'abandoned' | 'all';
 
@@ -13,8 +15,20 @@ function monthLabel(key: string): string {
   return `${months[m - 1]} ${y}`;
 }
 
+function ledgerStamp(task: Task): string {
+  return task.completed_at || task.abandoned_at || (task.status === 'skipped' ? task.updated_at : '') || '';
+}
+
+function stampValue(stamp: string): number {
+  if (!stamp) return 0;
+  const value = Date.parse(stamp.includes('T') ? stamp : `${stamp}T23:59:59.999Z`);
+  return Number.isFinite(value) ? value : 0;
+}
+
 export function DoneLog() {
   const qc = useQueryClient();
+  const { timezone } = useUser();
+  const today = todayInZone(new Date(), timezone);
   const [openId, setOpenId] = useState<number | null>(null);
   const [kind, setKind] = useState<LogKind>('done');
   const [monthFilter, setMonthFilter] = useState<string | null>(() => {
@@ -39,23 +53,21 @@ export function DoneLog() {
   const months = useMemo(() => {
     const set = new Set<string>();
     for (const t of all.data ?? []) {
-      const m = (t.completed_at ?? t.abandoned_at ?? '').slice(0, 7);
-      if (m) set.add(m);
+      const month = monthKeyInZone(ledgerStamp(t), timezone);
+      if (month) set.add(month);
     }
     return [...set].sort().reverse();
-  }, [all.data]);
+  }, [all.data, timezone]);
 
   const visible = useMemo(() => {
     let list = (all.data ?? []).filter((t) => t.status === 'done' || t.status === 'abandoned' || t.status === 'skipped');
     if (kind !== 'all') list = list.filter((t) => t.status === kind);
     if (catFilter) list = list.filter((t) => t.category_id === catFilter);
     if (monthFilter) {
-      list = list.filter((t) => (t.completed_at ?? t.abandoned_at ?? '').slice(0, 7) === monthFilter);
+      list = list.filter((t) => monthKeyInZone(ledgerStamp(t), timezone) === monthFilter);
     }
-    return [...list].sort((a, b) =>
-      (b.completed_at ?? b.abandoned_at ?? '').localeCompare(a.completed_at ?? a.abandoned_at ?? ''),
-    );
-  }, [all.data, kind, monthFilter, catFilter]);
+    return [...list].sort((a, b) => stampValue(ledgerStamp(b)) - stampValue(ledgerStamp(a)));
+  }, [all.data, kind, monthFilter, catFilter, timezone]);
 
   const openTask = openId ? (all.data ?? []).find((t) => t.id === openId) ?? null : null;
 
@@ -128,7 +140,9 @@ export function DoneLog() {
           <div className="list">
             {visible.map((t) => {
               const cat = t.category_id ? catMap.get(t.category_id) : undefined;
-              const at = t.completed_at ?? t.abandoned_at ?? '';
+              const at = ledgerStamp(t);
+              const date = dateKeyInZone(at, timezone);
+              const time = at.includes('T') ? fmtUserTime(at, timezone) : '';
               const abandoned = t.status === 'abandoned';
               return (
                 <div
@@ -156,14 +170,14 @@ export function DoneLog() {
                           <span className="cat-name">{cat.name}</span>
                         </span>
                       )}
-                      <span>{at ? at.slice(0, 10) : '—'}</span>
-                      <span className="t-age">{daysOpen(t)}d open</span>
+                      <span>{date ?? '—'}</span>
+                      <span className="t-age">{daysOpen(t, today, timezone)}d open</span>
                       {t.recurrence !== 'none' && <span className="badge rec">{t.recurrence}</span>}
                     </div>
                     {abandoned && t.abandoned_reason && <div className="reason">“{t.abandoned_reason}”</div>}
                     {t.notes && <div className="t-note-preview">{t.notes.split('\n')[0]}</div>}
                   </div>
-                  <span className="t-age mono" title="Closed at">{at ? at.slice(11, 16) : ''}</span>
+                  <span className="t-age mono" title="Closed at">{time}</span>
                 </div>
               );
             })}

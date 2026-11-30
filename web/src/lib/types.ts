@@ -59,6 +59,7 @@ export interface ChangesResult {
   tasks: Task[];
   activity: Activity[];
   categories: Category[];
+  settings?: Settings;
 }
 
 export interface Settings {
@@ -68,6 +69,7 @@ export interface Settings {
   digest_on: boolean;
   digest_time: string;
   remind_default: string;
+  phone_reminders: boolean;
   week_start: string;
   default_category_id?: number;
   tg_bot: string;
@@ -85,6 +87,7 @@ export interface CreateTaskInput {
   due_at?: string;
   due_time?: string;
   recurrence?: Recurrence;
+  recurrence_anchor?: RecurrenceAnchor;
   remind_at?: string;
   reminder_enabled?: boolean;
 }

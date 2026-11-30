@@ -22,7 +22,7 @@ Extends `API.md` (Phase 1). All timestamps RFC3339 server-set; seq contract unch
 - `POST /api/settings/telegram/disconnect` → tg_connected=false, token row cleared.
 
 ## Review (SQL aggregates, server-side)
-`GET /api/review?range=week|month|year|all` (default month, Africa/Cairo boundaries) →
+`GET /api/review?range=week|month|year|all` (default month, ledger-timezone boundaries) →
 ```json
 {"range":"month","done":5,"abandoned":1,"skipped":2,"still_open":15,"overdue":1,
  "completion_rate":0.83,
@@ -38,7 +38,7 @@ completion_rate = done/(done+abandoned), 0 when denominator 0. Monthly series = 
 - `GET /api/export/markdown?month=YYYY-MM` → `text/markdown` body: `# DoneLog — <Month YYYY>`, summary blockquote (done/abandoned/skipped/completion), `## Done` checklist with category + completed timestamp + notes as blockquotes, `## Abandoned` with reasons, `## Skipped occurrences`, `## Still open at export`. Matches the design's `05-export-notes.png` format.
 
 ## Reminders (backend scheduler)
-- In-process goroutine ticker (30s): sends due per-task reminders (`reminder_enabled && remind_at <= now && not sent`) and the daily digest at `digest_time` (Africa/Cairo) when `digest_on`. Send log table `sent_reminders(dedupe_key PK, sent_at)` prevents double-send across restarts; retries with backoff on Telegram 5xx, no retry on 4xx (record and move on).
+- In-process goroutine ticker (30s): sends due per-task reminders (`reminder_enabled && remind_at <= now && not sent`) and the daily digest at `digest_time` in each user's timezone when `digest_on`. Send log table `sent_reminders(dedupe_key PK, sent_at)` prevents double-send across restarts; retries with backoff on Telegram 5xx, no retry on 4xx (record and move on).
 - Telegram transport behind a small interface (real HTTP client in prod, fake in tests). Digest format: `DoneLog · <date>\n\nDUE TODAY (n)…\n\nOVERDUE (n)…\n\nFLAGGED (n)…` matching design preview.
 
 ## Frontend contract notes

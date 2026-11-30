@@ -1,91 +1,157 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError } from '../lib/api';
-import { enqueueOutbox } from '../lib/db';
+import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { api, ApiError, AuthChangedError } from '../lib/api';
+import { captureOfflineIdentity, enqueueOfflineOp, isCurrentOfflineIdentity, type OfflineIdentitySnapshot } from '../lib/offline';
 import { newClientOpId } from '../lib/parse';
 import type { Task, Category } from '../lib/types';
+import { useUser } from '../lib/user';
+import { addDaysInZone, dateKeyInZone, DEFAULT_TIMEZONE, todayInZone } from '../lib/timezone';
+
+const TASK_VIEWS = ['today', 'all', 'done', 'open'] as const;
+type TaskView = typeof TASK_VIEWS[number];
+type TaskCache = Partial<Record<TaskView, Task[] | undefined>>;
+interface TransitionContext {
+  identity: OfflineIdentitySnapshot | null;
+  prev: TaskCache;
+}
+
+function ensureTransitionIdentity(identity: OfflineIdentitySnapshot | null): asserts identity is OfflineIdentitySnapshot {
+  if (!identity || !isCurrentOfflineIdentity(identity)) throw new AuthChangedError();
+}
 
 export function catColor(cat: Category | undefined): string {
   return cat?.color ?? '#7E8896';
 }
 
-function tomorrow(): string {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+export function defaultDeferDate(now: Date, timezone: string): string {
+  return addDaysInZone(todayInZone(now, timezone), 1);
 }
 
-export function daysOpen(task: Task, todayStr?: string): number {
-  const today = todayStr ?? new Date().toISOString().slice(0, 10);
-  const created = (task.created_at ?? '').slice(0, 10);
+export function daysOpen(task: Task, todayStr?: string, timezone: string = DEFAULT_TIMEZONE): number {
+  const today = todayStr ?? todayInZone(new Date(), timezone);
+  const created = dateKeyInZone(task.created_at ?? '', timezone);
   if (!created) return 0;
-  const a = new Date(today + 'T12:00:00').getTime();
-  const b = new Date(created + 'T12:00:00').getTime();
+  const a = Date.parse(`${today}T00:00:00.000Z`);
+  const b = Date.parse(`${created}T00:00:00.000Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
   return Math.max(0, Math.round((a - b) / 864e5));
+}
+
+interface CompleteVariables {
+  id: number;
+  identity: OfflineIdentitySnapshot | null;
+}
+
+export function completeTaskMutation(qc: QueryClient) {
+  return {
+    mutationFn: async ({ id, identity }: CompleteVariables) => {
+      ensureTransitionIdentity(identity);
+      const opId = newClientOpId();
+      try {
+        const result = await api.complete(id, opId);
+        ensureTransitionIdentity(identity);
+        return result;
+      } catch (err) {
+        ensureTransitionIdentity(identity);
+        if (err instanceof ApiError && err.status >= 400 && err.status < 500) throw err;
+        await enqueueOfflineOp({ type: 'transition', action: 'complete', taskId: id, payload: {} }, opId);
+        ensureTransitionIdentity(identity);
+        return { offline: true };
+      }
+    },
+    onMutate: async ({ id, identity }: CompleteVariables): Promise<TransitionContext> => {
+      if (!identity || !isCurrentOfflineIdentity(identity)) return { identity, prev: {} };
+      await qc.cancelQueries({ queryKey: ['tasks'] });
+      if (!isCurrentOfflineIdentity(identity)) return { identity, prev: {} };
+      const prev: TaskCache = {};
+      for (const view of TASK_VIEWS) prev[view] = qc.getQueryData<Task[]>(['tasks', view]);
+      for (const view of ['today', 'all', 'open'] as const) {
+        qc.setQueryData<Task[]>(['tasks', view], (old) => (old ?? []).filter((task) => task.id !== id));
+      }
+      return { identity, prev };
+    },
+    onError: (_error: unknown, _variables: CompleteVariables, context?: TransitionContext) => {
+      if (!context?.identity || !isCurrentOfflineIdentity(context.identity)) return;
+      for (const view of TASK_VIEWS) qc.setQueryData(['tasks', view], context.prev[view]);
+    },
+    onSettled: (_data: unknown, _error: unknown, _variables: CompleteVariables, context?: TransitionContext) => {
+      if (!context?.identity || !isCurrentOfflineIdentity(context.identity)) return;
+      return qc.invalidateQueries({ queryKey: ['tasks'] });
+    },
+  };
 }
 
 export function useCompleteTask() {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async (id: number) => {
+  const mutation = useMutation(completeTaskMutation(qc));
+  return {
+    ...mutation,
+    mutate: (id: number, options?: Parameters<typeof mutation.mutate>[1]) =>
+      mutation.mutate({ id, identity: captureOfflineIdentity() }, options),
+    mutateAsync: (id: number, options?: Parameters<typeof mutation.mutateAsync>[1]) =>
+      mutation.mutateAsync({ id, identity: captureOfflineIdentity() }, options),
+  };
+}
+
+interface DeferVariables {
+  id: number;
+  until: string;
+  timezone: string;
+  identity: OfflineIdentitySnapshot | null;
+}
+
+export function deferTaskMutation(qc: QueryClient) {
+  return {
+    mutationFn: async ({ id, until, timezone, identity }: DeferVariables) => {
+      ensureTransitionIdentity(identity);
       const opId = newClientOpId();
+      const deferredUntil = until || defaultDeferDate(new Date(), timezone);
       try {
-        return await api.complete(id, opId);
+        const result = await api.defer(id, deferredUntil, opId);
+        ensureTransitionIdentity(identity);
+        return result;
       } catch (err) {
+        ensureTransitionIdentity(identity);
         if (err instanceof ApiError && err.status >= 400 && err.status < 500) throw err;
-        await enqueueOutbox({ type: 'transition', action: 'complete', taskId: id, payload: {} }, opId);
-        return { offline: true } as any;
+        await enqueueOfflineOp({ type: 'transition', action: 'defer', taskId: id, payload: { deferred_until: deferredUntil } }, opId);
+        ensureTransitionIdentity(identity);
+        return { offline: true };
       }
     },
-    onMutate: async (id) => {
+    onMutate: async ({ id, until, identity }: DeferVariables): Promise<TransitionContext> => {
+      if (!identity || !isCurrentOfflineIdentity(identity)) return { identity, prev: {} };
       await qc.cancelQueries({ queryKey: ['tasks'] });
-      const prev: Record<string, any> = {};
-      for (const v of ['today', 'all', 'done', 'open']) {
-        prev[v] = qc.getQueryData(['tasks', v]);
+      if (!isCurrentOfflineIdentity(identity)) return { identity, prev: {} };
+      const prev: TaskCache = {};
+      for (const view of TASK_VIEWS) prev[view] = qc.getQueryData<Task[]>(['tasks', view]);
+      for (const view of TASK_VIEWS) {
+        qc.setQueryData<Task[]>(['tasks', view], (old) =>
+          (old ?? []).map((task) => (task.id === id ? { ...task, status: 'deferred', deferred_until: until } : task)),
+        );
       }
-      for (const v of ['today', 'all', 'open']) {
-        qc.setQueryData(['tasks', v], (old: any) => ((old as any[]) ?? []).filter((t: any) => t.id !== id));
-      }
-      return { prev };
+      return { identity, prev };
     },
-    onError: (_e, _id, ctx) => {
-      if (ctx?.prev) {
-        for (const v of ['today', 'all', 'done', 'open']) qc.setQueryData(['tasks', v], ctx.prev[v]);
-      }
+    onError: (_error: unknown, _variables: DeferVariables, context?: TransitionContext) => {
+      if (!context?.identity || !isCurrentOfflineIdentity(context.identity)) return;
+      for (const view of TASK_VIEWS) qc.setQueryData(['tasks', view], context.prev[view]);
     },
-    onSettled: () => qc.invalidateQueries({ queryKey: ['tasks'] }),
-  });
+    onSettled: (_data: unknown, _error: unknown, _variables: DeferVariables, context?: TransitionContext) => {
+      if (!context?.identity || !isCurrentOfflineIdentity(context.identity)) return;
+      return qc.invalidateQueries({ queryKey: ['tasks'] });
+    },
+  };
 }
 
 export function useDeferTask() {
   const qc = useQueryClient();
-  return useMutation({
-    mutationFn: async ({ id, until }: { id: number; until: string }) => {
-      const opId = newClientOpId();
-      try {
-        return await api.defer(id, until || tomorrow(), opId);
-      } catch (err) {
-        if (err instanceof ApiError && err.status >= 400 && err.status < 500) throw err;
-        await enqueueOutbox({ type: 'transition', action: 'defer', taskId: id, payload: { deferred_until: until || tomorrow() } }, opId);
-        return { offline: true } as any;
-      }
-    },
-    onMutate: async ({ id, until }) => {
-      await qc.cancelQueries({ queryKey: ['tasks'] });
-      const prev: Record<string, any> = {};
-      for (const v of ['today', 'all', 'done', 'open']) prev[v] = qc.getQueryData(['tasks', v]);
-      for (const v of ['today', 'all', 'done', 'open']) {
-        qc.setQueryData(['tasks', v], (old: any) =>
-          ((old as any[]) ?? []).map((t: any) => (t.id === id ? { ...t, status: 'deferred', deferred_until: until } : t)),
-        );
-      }
-      return { prev };
-    },
-    onError: (_e, _v, ctx) => {
-      if (ctx?.prev) for (const v of ['today', 'all', 'done', 'open']) qc.setQueryData(['tasks', v], ctx.prev[v]);
-    },
-    onSettled: () => qc.invalidateQueries({ queryKey: ['tasks'] }),
-  });
+  const { timezone } = useUser();
+  const mutation = useMutation(deferTaskMutation(qc));
+  return {
+    ...mutation,
+    mutate: ({ id, until }: { id: number; until: string }, options?: Parameters<typeof mutation.mutate>[1]) =>
+      mutation.mutate({ id, until, timezone, identity: captureOfflineIdentity() }, options),
+    mutateAsync: ({ id, until }: { id: number; until: string }, options?: Parameters<typeof mutation.mutateAsync>[1]) =>
+      mutation.mutateAsync({ id, until, timezone, identity: captureOfflineIdentity() }, options),
+  };
 }
 
 export function TaskRow({ task, cat, onOpen, onComplete, onDefer }: {
@@ -95,10 +161,13 @@ export function TaskRow({ task, cat, onOpen, onComplete, onDefer }: {
   onComplete: () => void;
   onDefer: (until: string) => void;
 }) {
-  const today = new Date().toISOString().slice(0, 10);
+  const { timezone } = useUser();
+  const now = new Date();
+  const today = todayInZone(now, timezone);
+  const tomorrow = defaultDeferDate(now, timezone);
   const overdue = !!task.due_at && task.due_at < today && (task.status === 'open' || task.status === 'deferred');
   const soon = !!task.due_at && task.due_at === today;
-  const age = daysOpen(task, today);
+  const age = daysOpen(task, today, timezone);
   const dueTxt = task.due_at
     ? overdue
       ? `${task.due_at}${task.due_time ? ' ' + task.due_time : ''} · overdue`
@@ -143,7 +212,7 @@ export function TaskRow({ task, cat, onOpen, onComplete, onDefer }: {
       <button
         className="defer-btn"
         aria-label={`Defer ${task.title} to tomorrow`}
-        onClick={(e) => { e.stopPropagation(); onDefer(tomorrow()); }}
+        onClick={(e) => { e.stopPropagation(); onDefer(tomorrow); }}
         title="Defer to tomorrow"
       >
         →

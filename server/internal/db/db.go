@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"database/sql"
 	"embed"
 	"fmt"
@@ -58,14 +59,41 @@ func migrate(sdb *sql.DB) error {
 		if err != nil {
 			return err
 		}
-		if _, err := sdb.Exec(string(content)); err != nil {
-			return fmt.Errorf("migration %s: %w", name, err)
-		}
-		if _, err := sdb.Exec(`INSERT OR IGNORE INTO schema_migrations(name, applied_at) VALUES(?, datetime('now'))`, name); err != nil {
+		if err := applyMigration(sdb, name, content); err != nil {
 			return err
 		}
 	}
 	return seedCategories(sdb)
+}
+
+func applyMigration(sdb *sql.DB, name string, content []byte) (err error) {
+	foreignKeysOff := bytes.Contains(content, []byte("PRAGMA foreign_keys=OFF"))
+	if foreignKeysOff {
+		if _, err := sdb.Exec(`PRAGMA foreign_keys=OFF`); err != nil {
+			return err
+		}
+		defer func() {
+			if _, restoreErr := sdb.Exec(`PRAGMA foreign_keys=ON`); restoreErr != nil {
+				if err == nil {
+					err = restoreErr
+				} else {
+					err = fmt.Errorf("%w (restore foreign keys: %v)", err, restoreErr)
+				}
+			}
+		}()
+	}
+	tx, err := sdb.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(string(content)); err != nil {
+		return fmt.Errorf("migration %s: %w", name, err)
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO schema_migrations(name, applied_at) VALUES(?, datetime('now'))`, name); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func seedCategories(sdb *sql.DB) error {

@@ -4,6 +4,8 @@ import { api } from '../lib/api';
 import { CategoryBars, Donut, MonthlyBars } from '../components/charts';
 import { bestMonth, deriveAbandoned, deriveChartFoot, deriveKpis, deriveLongest, formatPct, monthLabel } from '../lib/review-data';
 import { useTheme } from '../lib/settings';
+import { useUser } from '../lib/user';
+import { dateKeyInZone } from '../lib/timezone';
 
 type Range = 'week' | 'month' | 'year' | 'all';
 
@@ -43,6 +45,7 @@ export function Review() {
   const [range, setRange] = useState<Range>('month');
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
   const { state: themeState } = useTheme();
+  const { timezone } = useUser();
   const theme = themeState.theme;
 
   const review = useQuery({ queryKey: ['review', range], queryFn: () => api.getReview(range) });
@@ -162,7 +165,7 @@ export function Review() {
             <Panel title="Abandoned, with reasons" hint="visible here only · never deleted">
               {abandoned.length === 0 && <p style={{ color: 'var(--faint)', fontSize: 13 }}>Nothing abandoned {RANGE_LABEL[range]}.</p>}
               {abandoned.slice(0, 6).map((t) => {
-                const date = (t.abandonedAt || '').slice(5, 10);
+                const date = dateKeyInZone(t.abandonedAt, timezone)?.slice(5) ?? '';
                 return (
                   <div key={t.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, padding: '9px 0', borderBottom: '1px solid var(--line-soft)', fontSize: 13.5 }}>
                     <span className="cat-dot" style={{ background: 'var(--danger)', marginTop: 6 }} />

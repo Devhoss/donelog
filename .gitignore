@@ -2,6 +2,7 @@ node_modules/
 dist/
 server/internal/api/web-dist/*
 !server/internal/api/web-dist/.gitkeep
+!server/internal/api/web-dist/index.html
 data/
 *.db
 *.db-wal
@@ -25,5 +26,11 @@ web/android/local.properties
 web/android/.gradle/
 web/android/app/build/
 web/android/build/
+web/test-results/
+web/playwright-report/
 docs-private/
 .superpowers/
+.gemini
+.codex
+.cloud-attachments
+.freebuff

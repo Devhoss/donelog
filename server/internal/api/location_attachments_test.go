@@ -74,6 +74,7 @@ func uploadFile(t *testing.T, env *testEnv, cookie, filename, contentType string
 	}
 	if ck != "" {
 		req.AddCookie(&http.Cookie{Name: "donelog_session", Value: ck})
+		env.addWebIdentity(req, ck)
 	}
 	return reqResp(t, env, req)
 }
@@ -258,7 +259,7 @@ func TestReminderAndDigestFormattedWithLocation(t *testing.T) {
 	uid := pairUser(t, st, "fmt@example.com", "fmtuser", "tok", "chat-fmt")
 	loc := "Cairo Tower"
 	notes := "Bring <ticket> & id\nsecond line"
-	today := time.Now().In(store.Cairo).Format("2006-01-02")
+	today := time.Now().In(time.UTC).Format("2006-01-02")
 	tr, _, err := st.CreateTask(store.CreateInput{UserID: uid, Title: "Visit <Tower>", Notes: notes, Priority: "flag", DueAt: &today, Location: &loc})
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +297,7 @@ func TestReminderAndDigestFormattedWithLocation(t *testing.T) {
 		t.Fatalf("digest texts: %+v", fake.texts)
 	}
 	digest := texts[1]
-	for _, want := range []string{"<b>DoneLog ·", "Due today (1)", "Overdue (0)", "Flagged (1)", "<b>Visit &lt;Tower&gt;</b>", "📍", "google.com/maps/search", "→ donelog.home.lab"} {
+	for _, want := range []string{"<b>DoneLog ·", "Due today (1)", "Overdue (0)", "Flagged (1)", "<b>Visit &lt;Tower&gt;</b>", "📍", "google.com/maps/search"} {
 		if !strings.Contains(digest, want) {
 			t.Fatalf("digest missing %q in %q", want, digest)
 		}

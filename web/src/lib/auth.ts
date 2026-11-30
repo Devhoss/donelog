@@ -41,7 +41,7 @@ export function validateSignup(input: {
   if (!email) return 'Email is required.';
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return 'Enter a valid email address.';
   if (!username) return 'Username is required.';
-  if (!/^[A-Za-z0-9_.:-]{3,}$/.test(username)) return 'Username must be at least 3 characters (letters, numbers, _ . : -).';
+  if (!/^[A-Za-z0-9_]{3,24}$/.test(username)) return 'Username must be 3–24 characters (letters, numbers, underscores).';
   if (!input.password) return 'Password is required.';
   if (input.password.length < MIN_PASSWORD_LENGTH) return `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`;
   if (input.password !== input.confirm) return 'Passwords do not match.';

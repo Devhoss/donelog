@@ -1,5 +1,6 @@
 import * as Chrono from 'chrono-node';
 import type { Category, CreateTaskInput, Priority, Recurrence } from './types';
+import { DEFAULT_TIMEZONE, resolveTimezone, todayInZone, utcToWallTime, wallTimeToUtc } from './timezone';
 
 export type TokenKind = 'text' | 'date' | 'category' | 'recurrence' | 'flag' | 'remind';
 
@@ -23,17 +24,24 @@ export interface ParsedCapture {
   remind_at?: string;
   reminder_enabled: boolean;
   tokens: Token[];
-  toInput: (clientOpId: string) => CreateTaskInput;
+  toInput: (clientOpId: string, overrides?: { dueTime?: string; reminderEnabled?: boolean; reminderTime?: string }) => CreateTaskInput;
 }
 
-function fmtDate(d: Date): string {
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+const SYSTEM_TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || DEFAULT_TIMEZONE;
+
+function wallDateTimeToISO(date: string, time: string, timezone: string): string | undefined {
+  return wallTimeToUtc(`${date}T${time}`, timezone);
 }
 
-function fmtTime(d: Date): string {
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${p(d.getHours())}:${p(d.getMinutes())}`;
+function offsetDateTimeToISO(date: string, time: string, offsetMinutes: number): string | undefined {
+  const utc = wallDateTimeToISO(date, time, 'UTC');
+  return utc ? new Date(Date.parse(utc) - offsetMinutes * 60000).toISOString() : undefined;
+}
+
+function chronoTimezoneOffset(now: Date, timezone: string): number {
+  const second = Math.floor(now.getTime() / 1000) * 1000;
+  const wall = utcToWallTime(new Date(second), timezone);
+  return wall ? (Date.parse(`${wall}:00Z`) - second) / 60000 : 0;
 }
 
 const RECURRENCE_WORDS: [RegExp, Recurrence][] = [
@@ -43,7 +51,8 @@ const RECURRENCE_WORDS: [RegExp, Recurrence][] = [
   [/\byearly|every\s+year\b/i, 'yearly'],
 ];
 
-export function parseCapture(raw: string, categories: Category[], now: Date = new Date()): ParsedCapture {
+export function parseCapture(raw: string, categories: Category[], now: Date = new Date(), timezone: string = SYSTEM_TIMEZONE): ParsedCapture {
+  const tz = resolveTimezone(timezone);
   const tokens: Token[] = [];
   let working = raw;
   let category_id: number | undefined;
@@ -94,7 +103,7 @@ export function parseCapture(raw: string, categories: Category[], now: Date = ne
     mask(m.index, m.index + m[0].length, 'remind');
   }
 
-  const results = Chrono.parse(raw, now, { forwardDate: true });
+  const results = Chrono.parse(raw, { instant: now, timezone: chronoTimezoneOffset(now, tz) }, { forwardDate: true });
   let cursor = 0;
   for (const res of results) {
     const found = res.text ? raw.indexOf(res.text, cursor) : -1;
@@ -105,17 +114,34 @@ export function parseCapture(raw: string, categories: Category[], now: Date = ne
     const remindIdx = raw.toLowerCase().indexOf('remind');
     const isRemindSegment = reminder_enabled && remindIdx >= 0 && startIdx > remindIdx;
     const d = res.start.date();
+    const knownValues = (res.start as { knownValues?: Record<string, unknown> }).knownValues ?? {};
+    const hasTime = typeof knownValues.hour === 'number';
+    const hasDate = ['weekday', 'day', 'month', 'year'].some((key) => typeof knownValues[key] === 'number');
+    const hasExplicitOffset = typeof knownValues.timezoneOffset === 'number';
+    const p = (value: number | null) => String(value ?? 0).padStart(2, '0');
+    const wallDate = `${res.start.get('year')}-${p(res.start.get('month'))}-${p(res.start.get('day'))}`;
+    const wallTime = `${p(res.start.get('hour'))}:${p(res.start.get('minute'))}`;
+    const instant = hasExplicitOffset
+      ? d
+      : new Date(wallDateTimeToISO(wallDate, wallTime, tz) ?? d.toISOString());
+    const zonedWall = utcToWallTime(instant, tz);
+    const dueDate = hasExplicitOffset ? zonedWall?.slice(0, 10) ?? wallDate : wallDate;
+    const dueTime = hasTime
+      ? hasExplicitOffset ? zonedWall?.slice(11, 16) ?? wallTime : wallTime
+      : undefined;
     if (isRemindSegment && !remind_at) {
-      remind_at = d.toISOString();
+      const reminderDate = !hasDate && due_at ? due_at : wallDate;
+      remind_at = hasExplicitOffset
+        ? offsetDateTimeToISO(reminderDate, wallTime, knownValues.timezoneOffset as number)
+        : wallDateTimeToISO(reminderDate, wallTime, tz);
+      if (hasTime && !due_time) due_time = dueTime;
       mask(startIdx, endIdx, 'remind', remind_at);
     } else if (!due_at) {
-      due_at = fmtDate(d);
+      due_at = dueDate;
       // Chrono imputes hour/minute for date-only phrases (e.g. "tomorrow"
       // gets the current time in impliedValues). Only keep a due_time when
       // the user actually typed one — marked in knownValues.hour.
-      const knownHour = (res.start as { knownValues?: Record<string, unknown> }).knownValues?.hour;
-      const hasTime = typeof knownHour === 'number';
-      if (hasTime) due_time = fmtTime(d);
+      if (hasTime) due_time = dueTime;
       mask(startIdx, endIdx, 'date', due_at + (due_time ? ' ' + due_time : ''));
     }
   }
@@ -144,15 +170,34 @@ export function parseCapture(raw: string, categories: Category[], now: Date = ne
     remind_at: captured.remind_at,
     reminder_enabled: captured.reminder_enabled,
     tokens,
-    toInput: (clientOpId: string): CreateTaskInput => ({
-      client_op_id: clientOpId,
-      title: captured.title,
-      category_id: captured.category_id,
-      priority: captured.priority as Priority,
-      due_at: captured.due_at,
-      due_time: captured.due_time,
-      recurrence: captured.recurrence as Recurrence,
-    }),
+    toInput: (clientOpId, overrides) => {
+      const dueTime = overrides?.dueTime ?? captured.due_time;
+      const reminderEnabled = overrides?.reminderEnabled ?? captured.reminder_enabled;
+      let remindAt: string | undefined;
+      if (overrides?.reminderTime !== undefined) {
+        const reminderDate = captured.remind_at
+          ? todayInZone(captured.remind_at, tz)
+          : captured.due_at ?? todayInZone(now, tz);
+        remindAt = reminderEnabled ? wallDateTimeToISO(reminderDate, overrides.reminderTime, tz) : undefined;
+      } else {
+        remindAt = captured.remind_at ?? (
+          reminderEnabled && captured.due_at && dueTime
+            ? wallDateTimeToISO(captured.due_at, dueTime, tz)
+            : undefined
+        );
+      }
+      return {
+        client_op_id: clientOpId,
+        title: captured.title,
+        category_id: captured.category_id,
+        priority: captured.priority as Priority,
+        due_at: captured.due_at,
+        due_time: dueTime,
+        recurrence: captured.recurrence as Recurrence,
+        remind_at: remindAt,
+        reminder_enabled: reminderEnabled,
+      };
+    },
   };
 }
 

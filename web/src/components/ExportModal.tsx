@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { currentMonthKey, last12Months, monthLabel } from '../lib/review-data';
 import { downloadBlob, fetchExportJson, fetchMarkdown } from '../lib/settings-api';
+import { runOfflineIdentityAction } from '../lib/offline';
+import { monthKeyInZone } from '../lib/timezone';
+import { useUser } from '../lib/user';
 
 interface Toast {
   id: number;
@@ -43,91 +46,100 @@ export function useToasts() {
   return { toasts, push };
 }
 
+interface ExportTask {
+  completed_at?: string;
+  abandoned_at?: string;
+  status?: string;
+  due_at?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export function groupExportMonths(tasks: ExportTask[], timezone: string): Map<string, number> {
+  const byMonth = new Map<string, number>();
+  for (const task of tasks) {
+    const stamp = task.completed_at || task.abandoned_at || (task.status === 'skipped' ? task.updated_at : null);
+    if (!stamp) continue;
+    const month = monthKeyInZone(stamp, timezone);
+    if (!month) continue;
+    byMonth.set(month, (byMonth.get(month) ?? 0) + 1);
+  }
+  return byMonth;
+}
+
 export function ExportModal({ open, onClose, push }: { open: boolean; onClose: () => void; push: (tone: Toast['tone'], title: string, body?: string) => void }) {
+  const { timezone } = useUser();
   const [preview, setPreview] = useState('');
-  const [previewMonth, setPreviewMonth] = useState(() => currentMonthKey());
+  const [previewMonth, setPreviewMonth] = useState(() => currentMonthKey(new Date(), timezone));
   const [loading, setLoading] = useState(false);
   const [counts, setCounts] = useState<{ items: number; rows: number; months: number; byMonth: Map<string, number> } | null>(null);
-  const fallbackMonths = last12Months();
+  const fallbackMonths = last12Months(new Date(), timezone);
   const months = counts && counts.byMonth.size ? Array.from(counts.byMonth.keys()).sort().reverse().slice(0, 12) : fallbackMonths;
 
   const loadPreview = async (month: string) => {
     setPreviewMonth(month);
     setLoading(true);
-    try {
-      const md = await fetchMarkdown(month);
-      setPreview(md);
-    } catch {
-      setPreview('Could not load preview for ' + month + '.');
-    } finally {
-      setLoading(false);
-    }
+    const result = await runOfflineIdentityAction(() => fetchMarkdown(month));
+    if (result.kind === 'success') setPreview(result.value);
+    else if (result.kind === 'error') setPreview('Could not load preview for ' + month + '.');
+    setLoading(false);
+    return result.kind === 'success';
   };
 
   useEffect(() => {
     if (!open) return;
-    void loadPreview(currentMonthKey());
+    void loadPreview(currentMonthKey(new Date(), timezone));
     (async () => {
-      try {
+      const result = await runOfflineIdentityAction(async () => {
         const blob = await fetchExportJson();
         const text = await blob.text();
-        const raw = JSON.parse(text) as { tasks?: Array<{ completed_at?: string; abandoned_at?: string; status?: string; due_at?: string; created_at?: string }>; activity?: Array<unknown> };
+        const raw = JSON.parse(text) as { tasks?: ExportTask[]; activity?: Array<unknown> };
         const tasks = raw.tasks ?? [];
         const activity = raw.activity ?? [];
-        const byMonth = new Map<string, number>();
-        for (const t of tasks) {
-          const stamp = t.completed_at || t.abandoned_at || (t.status === 'skipped' ? (t.due_at || t.created_at) : null);
-          if (!stamp) continue;
-          const mk = stamp.slice(0, 7);
-          byMonth.set(mk, (byMonth.get(mk) ?? 0) + 1);
-        }
-        setCounts({ items: tasks.length, rows: activity.length, months: byMonth.size, byMonth });
-      } catch {
-        setCounts({ items: 0, rows: 0, months: 0, byMonth: new Map() });
-      }
+        const byMonth = groupExportMonths(tasks, timezone);
+        return { items: tasks.length, rows: activity.length, months: byMonth.size, byMonth };
+      });
+      if (result.kind === 'success') setCounts(result.value);
+      else if (result.kind === 'error') setCounts({ items: 0, rows: 0, months: 0, byMonth: new Map() });
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+  }, [open, timezone]);
 
   if (!open) return null;
 
   const downloadJson = async () => {
-    try {
-      const blob = await fetchExportJson();
-      downloadBlob(blob, 'donelog.json');
+    const result = await runOfflineIdentityAction(() => fetchExportJson());
+    if (result.kind === 'success') {
+      downloadBlob(result.value, 'donelog.json');
       push('ok', 'donelog.json downloaded', 'Full ledger snapshot · settings without token');
-    } catch {
+    } else if (result.kind === 'error') {
       push('danger', 'Export failed', 'Could not download donelog.json.');
     }
   };
 
   const copyMarkdown = async () => {
-    try {
-      const md = preview || (await fetchMarkdown(previewMonth));
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(md);
-      } else {
-        throw new Error('clipboard unavailable');
-      }
-      push('ok', 'Copied Markdown', monthLabel(previewMonth));
-    } catch {
-      push('danger', 'Copy failed', 'Clipboard unavailable in this browser.');
-    }
+    const result = await runOfflineIdentityAction(async () => {
+      const md = await fetchMarkdown(previewMonth);
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(md);
+      else throw new Error('clipboard unavailable');
+    });
+    if (result.kind === 'success') push('ok', 'Copied Markdown', monthLabel(previewMonth));
+    else if (result.kind === 'error') push('danger', 'Copy failed', 'Clipboard unavailable in this browser.');
   };
 
   const downloadMonth = async (month: string) => {
-    try {
-      const md = await fetchMarkdown(month);
-      downloadBlob(new Blob([md], { type: 'text/markdown;charset=utf-8' }), `donelog-${month}.md`);
-    } catch {
-      push('danger', 'Markdown download failed', monthLabel(month));
+    const result = await runOfflineIdentityAction(() => fetchMarkdown(month));
+    if (result.kind === 'success') {
+      downloadBlob(new Blob([result.value], { type: 'text/markdown;charset=utf-8' }), `donelog-${month}.md`);
+      return true;
     }
+    if (result.kind === 'error') push('danger', 'Markdown download failed', monthLabel(month));
+    return false;
   };
 
   const pickMonth = async (month: string) => {
-    await loadPreview(month);
-    await downloadMonth(month);
-    push('ok', `Downloaded ${month}.md`);
+    if (!await loadPreview(month)) return;
+    if (await downloadMonth(month)) push('ok', `Downloaded ${month}.md`);
   };
 
   return (
@@ -137,11 +149,11 @@ export function ExportModal({ open, onClose, push }: { open: boolean; onClose: (
         aria-modal="true"
         aria-label="Export and backup"
         onClick={(e) => e.stopPropagation()}
-        style={{ background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 18, width: 720, maxWidth: '100%', maxHeight: '86vh', overflow: 'auto', boxShadow: '0 24px 60px -20px rgba(0,0,0,.85)' }}
+        style={{ background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 18, width: 'min(720px, calc(100vw - 28px))', maxWidth: '100%', maxHeight: '86vh', overflow: 'auto', boxShadow: '0 24px 60px -20px rgba(0,0,0,.85)' }}
       >
         <div style={{ padding: '18px 20px 0' }}>
           <h3 style={{ margin: 0, fontSize: 19, letterSpacing: '-.02em', fontFamily: 'var(--sans, var(--ui))' }}>Export &amp; backup</h3>
-          <p style={{ margin: '6px 0 0', fontSize: 13, color: 'var(--faint)', lineHeight: 1.5 }}>One JSON snapshot of the whole ledger, plus one Markdown file per month for the Obsidian vault at <span className="mono">E:\obsidian</span>.</p>
+          <p style={{ margin: '6px 0 0', fontSize: 13, color: 'var(--faint)', lineHeight: 1.5 }}>One JSON snapshot of the whole ledger, plus one Markdown file per month for your Obsidian vault.</p>
         </div>
         <div style={{ padding: '16px 20px' }}>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -183,7 +195,7 @@ export function ExportModal({ open, onClose, push }: { open: boolean; onClose: (
           </pre>
         </div>
         <div style={{ padding: '14px 20px', borderTop: '1px solid var(--line-soft)', display: 'flex', gap: 8, justifyContent: 'flex-end', alignItems: 'center' }}>
-          <span className="mono" style={{ fontSize: 11, color: 'var(--faint)', marginRight: 'auto' }}>SQLite lives in ./data — backed up with /opt/stacks</span>
+          <span className="mono" style={{ fontSize: 11, color: 'var(--faint)', marginRight: 'auto' }}>SQLite lives in ./data — back up that directory and your exports</span>
           <button className="btn ghost" onClick={onClose}>Close</button>
         </div>
       </div>

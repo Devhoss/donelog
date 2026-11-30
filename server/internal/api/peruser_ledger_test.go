@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -207,6 +208,7 @@ func TestPerUserChangesIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.AddCookie(&http.Cookie{Name: "donelog_session", Value: ckB})
+	env.addWebIdentity(req, ckB)
 	resp, err := env.client.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -285,7 +287,7 @@ func TestMigrationBackfillsLegacyTasksToUser1(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := raw.Exec(`INSERT INTO users(id,email,username,password_hash,timezone,created_at) VALUES(1,'hoss@example.com','hoss','hash','Africa/Cairo','2026-01-01T00:00:00Z')`); err != nil {
+	if _, err := raw.Exec(`INSERT INTO users(id,email,username,password_hash,timezone,created_at) VALUES(1,'alice@example.com','alice','hash','Africa/Cairo','2026-01-01T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := raw.Exec(`INSERT INTO categories(id,name,color,sort_order,seq,created_at,updated_at) VALUES(1,'Work','#0A84FF',1,0,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`); err != nil {
@@ -445,7 +447,7 @@ func TestSchedulerDigestPerUserContentIsolation(t *testing.T) {
 	st := &store.Store{DB: sdb}
 	idA := pairUser(t, st, "digesta@example.com", "digest_la", "tok-a", "chat-ledger-a")
 	_ = pairUser(t, st, "digestb@example.com", "digest_lb", "tok-b", "chat-ledger-b")
-	today := time.Now().In(store.Cairo).Format("2006-01-02")
+	today := time.Now().In(time.UTC).Format("2006-01-02")
 	if _, _, err := st.CreateTask(store.CreateInput{UserID: idA, Title: "Digest secret A", DueAt: &today}); err != nil {
 		t.Fatal(err)
 	}
@@ -464,5 +466,256 @@ func TestSchedulerDigestPerUserContentIsolation(t *testing.T) {
 		if strings.Contains(txt, "Digest secret A") {
 			t.Fatalf("B digest leaks A task: %q", txt)
 		}
+	}
+}
+
+func setUserTimezone(t *testing.T, env *testEnv, cookie, timezone string) {
+	t.Helper()
+	resp, err := env.do("PUT", "/api/me/timezone", map[string]string{"timezone": timezone}, cookie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("set timezone %s status %d", timezone, resp.StatusCode)
+	}
+}
+
+func createTaskAs(t *testing.T, env *testEnv, cookie, title string, body map[string]any) taskResp {
+	t.Helper()
+	if body == nil {
+		body = map[string]any{}
+	}
+	body["title"] = title
+	resp, err := env.do("POST", "/api/tasks", body, cookie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := decodeTask(t, resp)
+	if resp.StatusCode != http.StatusCreated || tr.Task.ID == 0 {
+		t.Fatalf("create task status %d response %+v", resp.StatusCode, tr)
+	}
+	return tr
+}
+
+func listTasksAs(t *testing.T, env *testEnv, cookie, view string) []store.Task {
+	t.Helper()
+	resp, err := env.do("GET", "/api/tasks?view="+view, nil, cookie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list tasks status %d", resp.StatusCode)
+	}
+	var out struct {
+		Tasks []store.Task `json:"tasks"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	return out.Tasks
+}
+
+func completeTaskAs(t *testing.T, env *testEnv, cookie string, id int64) taskResp {
+	t.Helper()
+	resp, err := env.do("POST", fmt.Sprintf("/api/tasks/%d/complete", id), map[string]any{}, cookie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := decodeTask(t, resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("complete task status %d response %+v", resp.StatusCode, tr)
+	}
+	return tr
+}
+
+func spawnedTask(t *testing.T, tasks []store.Task, rootID int64) store.Task {
+	t.Helper()
+	for _, task := range tasks {
+		if task.InstanceOfID != nil && *task.InstanceOfID == rootID {
+			return task
+		}
+	}
+	t.Fatalf("no spawned instance for task %d in %+v", rootID, tasks)
+	return store.Task{}
+}
+
+func stringValueOrNil(v *string) string {
+	if v == nil {
+		return "<nil>"
+	}
+	return *v
+}
+
+func TestPerUserTodayUsesOwnerLocalDate(t *testing.T) {
+	env := setup(t)
+	ckA := env.cookie
+	setUserTimezone(t, env, ckA, "UTC")
+	ckB := signupAs(t, env, "tzledgerb@example.com", "tzledger_b", "password123")
+	setUserTimezone(t, env, ckB, "Asia/Dubai")
+	env.store.Now = func() time.Time {
+		return time.Date(2026, 11, 24, 23, 30, 0, 0, time.UTC)
+	}
+
+	aTask := createTaskAs(t, env, ckA, "UTC today", map[string]any{"due_at": "2026-11-24"})
+	bPast := createTaskAs(t, env, ckB, "Dubai overdue", map[string]any{"due_at": "2026-11-23"})
+	bToday := createTaskAs(t, env, ckB, "Dubai today", map[string]any{"due_at": "2026-11-25"})
+	createTaskAs(t, env, ckB, "Dubai tomorrow", map[string]any{"due_at": "2026-11-26"})
+
+	if got, want := listTaskIDs(t, env, ckA, "today"), []int64{aTask.Task.ID}; !slices.Equal(got, want) {
+		t.Fatalf("UTC user today IDs=%v want %v", got, want)
+	}
+	if got, want := listTaskIDs(t, env, ckB, "today"), []int64{bPast.Task.ID, bToday.Task.ID}; !slices.Equal(got, want) {
+		t.Fatalf("Dubai user today IDs=%v want %v at 2026-11-24T23:30:00Z", got, want)
+	}
+}
+
+func TestPerUserServerGeneratedRemindersUseOwnerTimezone(t *testing.T) {
+	cases := []struct {
+		name      string
+		operation string
+		offset    int
+		want      string
+	}{
+		{name: "create default", operation: "create", offset: 0, want: "2026-11-24T14:00:00Z"},
+		{name: "create offset", operation: "create", offset: 1, want: "2026-11-23T14:00:00Z"},
+		{name: "update default", operation: "update", offset: 0, want: "2026-11-24T14:00:00Z"},
+		{name: "update offset", operation: "update", offset: 1, want: "2026-11-23T14:00:00Z"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setup(t)
+			ckA := env.cookie
+			setUserTimezone(t, env, ckA, "UTC")
+			ckB := signupAs(t, env, "tzreminderb@example.com", "tzreminder_b", "password123")
+			setUserTimezone(t, env, ckB, "America/New_York")
+			env.store.Now = func() time.Time {
+				return time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
+			}
+
+			enabled := true
+			body := map[string]any{
+				"due_at": "2026-11-24", "due_time": "09:00",
+				"reminder_enabled": enabled, "reminder_offset_days": tc.offset,
+			}
+			var tr taskResp
+			if tc.operation == "create" {
+				tr = createTaskAs(t, env, ckB, tc.name, body)
+			} else {
+				disabled := false
+				tr = createTaskAs(t, env, ckB, tc.name, map[string]any{
+					"due_at": "2026-11-24", "due_time": "09:00", "reminder_enabled": disabled,
+				})
+				resp, err := env.do("PATCH", fmt.Sprintf("/api/tasks/%d", tr.Task.ID), map[string]any{
+					"reminder_enabled": true, "reminder_offset_days": tc.offset,
+				}, ckB)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tr = decodeTask(t, resp)
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("update reminder status %d response %+v", resp.StatusCode, tr)
+				}
+			}
+			if tr.Task.RemindAt == nil || *tr.Task.RemindAt != tc.want {
+				t.Fatalf("New York 09:00 reminder=%s want %s", stringValueOrNil(tr.Task.RemindAt), tc.want)
+			}
+		})
+	}
+}
+
+func TestPerUserServerGeneratedRemindersResolveDSTWallTimes(t *testing.T) {
+	cases := []struct {
+		name    string
+		dueAt   string
+		dueTime string
+		want    string
+	}{
+		{name: "nonexistent time shifts forward", dueAt: "2026-03-08", dueTime: "02:30", want: "2026-03-08T07:30:00Z"},
+		{name: "ambiguous time selects earlier occurrence", dueAt: "2026-11-01", dueTime: "01:30", want: "2026-11-01T05:30:00Z"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setup(t)
+			ck := signupAs(t, env, "tzwall@example.com", "tzwall", "password123")
+			setUserTimezone(t, env, ck, "America/New_York")
+			env.store.Now = func() time.Time { return time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC) }
+
+			tr := createTaskAs(t, env, ck, tc.name, map[string]any{
+				"due_at": tc.dueAt, "due_time": tc.dueTime, "reminder_enabled": true,
+			})
+			if tr.Task.RemindAt == nil || *tr.Task.RemindAt != tc.want {
+				t.Fatalf("New York %s %s reminder=%s want %s", tc.dueAt, tc.dueTime, stringValueOrNil(tr.Task.RemindAt), tc.want)
+			}
+		})
+	}
+}
+
+func TestPerUserUndatedRecurrenceStartsOnOwnerLocalDate(t *testing.T) {
+	env := setup(t)
+	ckA := env.cookie
+	setUserTimezone(t, env, ckA, "UTC")
+	ckB := signupAs(t, env, "tzseriesb@example.com", "tzseries_b", "password123")
+	setUserTimezone(t, env, ckB, "Asia/Dubai")
+	env.store.Now = func() time.Time {
+		return time.Date(2026, 11, 24, 23, 30, 0, 0, time.UTC)
+	}
+
+	tr := createTaskAs(t, env, ckB, "Dubai recurring", map[string]any{"recurrence": "daily"})
+	if tr.Task.InstanceDate == nil || *tr.Task.InstanceDate != "2026-11-25" {
+		t.Fatalf("instance_date=%s want 2026-11-25 at 2026-11-24T23:30:00Z", stringValueOrNil(tr.Task.InstanceDate))
+	}
+}
+
+func TestPerUserCompletionAnchoredRecurrenceUsesOwnerLocalDate(t *testing.T) {
+	env := setup(t)
+	ckA := env.cookie
+	setUserTimezone(t, env, ckA, "UTC")
+	ckB := signupAs(t, env, "tzcompletionb@example.com", "tzcompletion_b", "password123")
+	setUserTimezone(t, env, ckB, "Asia/Dubai")
+	env.store.Now = func() time.Time {
+		return time.Date(2026, 11, 24, 23, 30, 0, 0, time.UTC)
+	}
+
+	tr := createTaskAs(t, env, ckB, "Complete in Dubai", map[string]any{
+		"due_at": "2026-11-24", "recurrence": "daily", "recurrence_anchor": "completion",
+	})
+	if tr.Task.RecurrenceAnchor == nil || *tr.Task.RecurrenceAnchor != "completion" {
+		t.Fatalf("created completion anchor response %+v", tr.Task)
+	}
+	done := completeTaskAs(t, env, ckB, tr.Task.ID)
+	if done.Task.CompletedAt == nil || *done.Task.CompletedAt != "2026-11-24T23:30:00Z" {
+		t.Fatalf("completed_at=%s want unchanged UTC instant", stringValueOrNil(done.Task.CompletedAt))
+	}
+	spawned := spawnedTask(t, listTasksAs(t, env, ckB, "all"), tr.Task.ID)
+	if spawned.InstanceDate == nil || *spawned.InstanceDate != "2026-11-26" {
+		t.Fatalf("completion-anchored instance_date=%s want 2026-11-26", stringValueOrNil(spawned.InstanceDate))
+	}
+	if spawned.DueAt == nil || *spawned.DueAt != "2026-11-26" {
+		t.Fatalf("completion-anchored due_at=%s want 2026-11-26", stringValueOrNil(spawned.DueAt))
+	}
+}
+
+func TestPerUserSpawnedReminderUsesOwnerTimezoneAcrossDST(t *testing.T) {
+	env := setup(t)
+	ckA := env.cookie
+	setUserTimezone(t, env, ckA, "UTC")
+	ckB := signupAs(t, env, "tzdstb@example.com", "tzdst_b", "password123")
+	setUserTimezone(t, env, ckB, "America/New_York")
+	env.store.Now = func() time.Time {
+		return time.Date(2026, 3, 7, 20, 0, 0, 0, time.UTC)
+	}
+
+	tr := createTaskAs(t, env, ckB, "Daily across DST", map[string]any{
+		"due_at": "2026-03-07", "due_time": "09:00", "recurrence": "daily", "reminder_enabled": true,
+	})
+	completeTaskAs(t, env, ckB, tr.Task.ID)
+	spawned := spawnedTask(t, listTasksAs(t, env, ckB, "all"), tr.Task.ID)
+	if spawned.DueAt == nil || *spawned.DueAt != "2026-03-08" {
+		t.Fatalf("spawned due_at=%s want 2026-03-08", stringValueOrNil(spawned.DueAt))
+	}
+	if spawned.RemindAt == nil || *spawned.RemindAt != "2026-03-08T13:00:00Z" {
+		t.Fatalf("spawned New York 09:00 reminder=%s want 2026-03-08T13:00:00Z", stringValueOrNil(spawned.RemindAt))
 	}
 }

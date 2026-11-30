@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import { ACCENT_HEX, applyTheme } from './contrast';
 import { api } from './api';
 import type { AccentName, ThemeName } from './types';
+import { useUser } from './user';
 
 interface ThemeState {
   theme: ThemeName;
@@ -28,6 +29,7 @@ const Ctx = createContext<{ state: ThemeState; setTheme: (t: ThemeName) => void;
 );
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
+  const { user } = useUser();
   const [state, setState] = useState<ThemeState>(loadLocal);
 
   useEffect(() => {
@@ -40,6 +42,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [state]);
 
   useEffect(() => {
+    if (!user) return;
     let cancelled = false;
     (async () => {
       try {
@@ -54,7 +57,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [user?.id]);
 
   const setTheme = useCallback((theme: ThemeName) => {
     setState((s) => ({ ...s, theme }));

@@ -1,15 +1,30 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ACCENT_HEX, ACCENT_NAMES, THEMES, accentForTheme, contrastRows, hueOnTheme, ratio } from '../lib/contrast';
 import { useTheme } from '../lib/settings';
-import { api, getApiBase, setApiBase } from '../lib/api';
-import { isNative, normalizeServerUrl, writeStoredServerUrl } from '../lib/native';
+import { CredentialPersistenceError, ServerSwitchError, api, captureAuth, getApiBase, isAuthCurrent, switchNativeServer } from '../lib/api';
+import { isNative, normalizeServerUrl } from '../lib/native';
 import type { ThemeName } from '../lib/types';
 import { ExportModal, Toasts, useToasts } from '../components/ExportModal';
 import { SettingsApiError, WEEK_START_OPTIONS, settingsApi, validateTelegram, type LiveSettings } from '../lib/settings-api';
-import { clearUserCache } from '../lib/query';
+import { attachmentsApi } from '../lib/attachments';
+import { deactivateOfflineIdentity, captureOfflineIdentity, currentOfflineScope, isCurrentOfflineIdentity, runOfflineIdentityAction, SignOutRevocationError, signOutOfflineIdentity } from '../lib/offline';
+import { accountIdFromScope, discardLegacyOutbox, listLegacyOutbox, recoverLegacyOutbox, type LegacyOutboxSummary } from '../lib/db';
+import { syncNow } from '../lib/sync';
 import { useUser } from '../lib/user';
-import { COMMON_TIMEZONES, isValidTimezone, resolveTimezone, todayInZone } from '../lib/timezone';
+import { COMMON_TIMEZONES, fmtUserTime, isValidTimezone, resolveTimezone, todayInZone } from '../lib/timezone';
+import {
+  cancelLocalReminders,
+  getLocalReminderStatus,
+  isLocalRemindersEnabled,
+  openExactAlarmSettings,
+  reminderPermission,
+  requestReminderPermission,
+  setLocalRemindersEnabled,
+  syncLocalReminders,
+  type LocalReminderStatus,
+  type ReminderPermission,
+} from '../lib/reminders';
 
 const THEME_CARDS: [ThemeName, string, string][] = [
   ['near-black', 'Near-black', 'black base · charcoal cards'],
@@ -31,9 +46,10 @@ function Sect({ children }: { children: React.ReactNode }) {
   return <div className="mono" style={{ margin: '22px 0 12px', fontSize: 9.5, letterSpacing: '.18em', textTransform: 'uppercase', color: 'var(--faint)' }}>{children}</div>;
 }
 
-function Switch({ on, label, onChange }: { on: boolean; label: string; onChange: (v: boolean) => void }) {
+function Switch({ on, label, onChange, disabled = false }: { on: boolean; label: string; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
     <button
+      disabled={disabled}
       aria-pressed={on}
       aria-label={label}
       onClick={() => onChange(!on)}
@@ -50,9 +66,200 @@ function Switch({ on, label, onChange }: { on: boolean; label: string; onChange:
   );
 }
 
-export function Settings({ onLogout }: { onLogout: () => void }) {
+function legacyChangeLabel(entry: LegacyOutboxSummary): string {
+  if (entry.type === 'create-task') return 'Create task · content hidden';
+  if (entry.type === 'transition') return 'Task action · content hidden';
+  if (entry.type === 'patch') return 'Edit task · content hidden';
+  return 'Reminder acknowledgement · content hidden';
+}
+
+function LegacyOutboxRecovery({ qc, push }: { qc: ReturnType<typeof useQueryClient>; push: (tone: 'ok' | 'warn' | 'danger' | 'info', title: string, body?: string) => void }) {
+  const [entries, setEntries] = useState<LegacyOutboxSummary[]>([]);
+  const [selected, setSelected] = useState<Set<number>>(() => new Set());
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [verifiedScope, setVerifiedScope] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [confirmRecover, setConfirmRecover] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const result = await runOfflineIdentityAction(async () => {
+      const rows = await listLegacyOutbox();
+      if (!rows.length) return { rows, scope: null };
+      const scope = currentOfflineScope();
+      if (!scope) throw new Error('No active offline identity.');
+      const me = await api.getMe();
+      const id = me.user?.id;
+      if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || accountIdFromScope(scope) !== id) throw new Error('Account mismatch.');
+      return { rows, scope };
+    });
+    if (result.kind === 'stale') return;
+    if (result.kind === 'error') {
+      setEntries([]);
+      setSelected(new Set());
+      setVerifiedScope(null);
+      setError('Could not verify this account. Connect to the current server and try again.');
+      setLoading(false);
+      return;
+    }
+    setEntries(result.value.rows);
+    setSelected(new Set());
+    setVerifiedScope(result.value.scope);
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const selectedIds = [...selected];
+  const allSelected = entries.length > 0 && selected.size === entries.length;
+  const toggle = (id: number) => {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const recover = async () => {
+    if (!verifiedScope || !selectedIds.length || busy) return;
+    setBusy(true);
+    setError(null);
+    setConfirmRecover(false);
+    try {
+      const result = await runOfflineIdentityAction(async () => {
+        const scope = currentOfflineScope();
+        if (scope !== verifiedScope) throw new Error('Account mismatch.');
+        const me = await api.getMe();
+        const id = me.user?.id;
+        if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || accountIdFromScope(scope) !== id) throw new Error('Account mismatch.');
+        const recovered = await recoverLegacyOutbox(scope, selectedIds);
+        if (currentOfflineScope() !== scope) throw new Error('Account mismatch.');
+        return recovered;
+      });
+      if (result.kind === 'stale') return;
+      if (result.kind === 'error') {
+        setError('Could not verify this account. Nothing was recovered.');
+        return;
+      }
+      await load();
+      push('ok', 'Offline changes recovered', `${result.value} ${result.value === 1 ? 'change is' : 'changes are'} queued for this account.`);
+      if (result.value > 0) await syncNow(qc);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const discard = async () => {
+    if (!verifiedScope || !selectedIds.length || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await runOfflineIdentityAction(async () => {
+        const scope = currentOfflineScope();
+        if (scope !== verifiedScope) throw new Error('Account mismatch.');
+        const me = await api.getMe();
+        const id = me.user?.id;
+        if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 || accountIdFromScope(scope) !== id) throw new Error('Account mismatch.');
+        const discarded = await discardLegacyOutbox(selectedIds);
+        if (currentOfflineScope() !== scope) throw new Error('Account mismatch.');
+        return discarded;
+      });
+      if (result.kind === 'stale') return;
+      if (result.kind === 'error') {
+        setConfirmDiscard(false);
+        setError('Could not verify this account. Nothing was discarded.');
+        return;
+      }
+      setConfirmDiscard(false);
+      await load();
+      push('ok', 'Offline changes discarded', `${result.value} selected ${result.value === 1 ? 'change was' : 'changes were'} removed from this device.`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (loading) return null;
+  if (!entries.length && !error) return null;
+  return (
+    <Card title="Older offline changes" hint="saved before account isolation · review before anything is replayed">
+      <p style={{ color: 'var(--dim)', fontSize: 13.5, margin: '0 0 12px', lineHeight: 1.5 }}>
+        Contents stay hidden because these changes have no account ownership proof. Nothing is replayed automatically. Recover only changes you created and explicitly intend to transfer into this account, or discard them permanently from this device.
+      </p>
+      {error && (
+        <>
+          <p role="alert" style={{ color: 'var(--danger)', fontSize: 12.5, margin: '0 0 12px', lineHeight: 1.5 }}>{error}</p>
+          <button className="btn" onClick={() => void load()}>Try again</button>
+        </>
+      )}
+      {verifiedScope && entries.length > 0 && (
+        <>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--dim)', marginBottom: 8 }}>
+            <input
+              type="checkbox"
+              aria-label="Select all changes"
+              checked={allSelected}
+              onChange={() => setSelected(allSelected ? new Set() : new Set(entries.map((entry) => entry.id!)))}
+              disabled={busy}
+            />
+            Select all {entries.length} {entries.length === 1 ? 'change' : 'changes'}
+          </label>
+          <div className="list">
+            {entries.map((entry) => (
+              <label key={entry.id} className="row" style={{ cursor: busy ? 'default' : 'pointer', alignItems: 'flex-start' }}>
+                <input
+                  type="checkbox"
+                  aria-label={`Select change ${entry.id}`}
+                  checked={selected.has(entry.id!)}
+                  onChange={() => toggle(entry.id!)}
+                  disabled={busy}
+                  style={{ marginTop: 3, flex: 'none' }}
+                />
+                <div className="body">
+                  <b style={{ display: 'block', fontSize: 13.5, fontWeight: 500, lineHeight: 1.4, overflowWrap: 'anywhere' }}>{legacyChangeLabel(entry)}</b>
+                </div>
+              </label>
+            ))}
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+            <button className="btn primary" disabled={!selectedIds.length || busy} onClick={() => setConfirmRecover(true)}>
+              {busy ? 'Working…' : 'Recover selected'}
+            </button>
+            <button className="btn danger" disabled={!selectedIds.length || busy} onClick={() => setConfirmDiscard(true)}>Discard selected</button>
+          </div>
+          {confirmRecover && (
+            <div className="legacy-confirm" role="alertdialog" aria-label="Confirm recover">
+              <p>Transfer {selected.size} selected {selected.size === 1 ? 'change' : 'changes'} into this account and replay their hidden contents? Continue only if you created them.</p>
+              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                <button className="btn ghost" disabled={busy} onClick={() => setConfirmRecover(false)}>Cancel</button>
+                <button className="btn primary" disabled={busy} onClick={() => void recover()}>Yes, recover</button>
+              </div>
+            </div>
+          )}
+          {confirmDiscard && (
+            <div className="legacy-confirm" role="alertdialog" aria-label="Confirm discard">
+              <p>Discard {selected.size} selected {selected.size === 1 ? 'change' : 'changes'} permanently from this device?</p>
+              <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                <button className="btn ghost" disabled={busy} onClick={() => setConfirmDiscard(false)}>Cancel</button>
+                <button className="btn danger" disabled={busy} onClick={() => void discard()}>Yes, discard</button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+      {!verifiedScope && !error && <p style={{ color: 'var(--faint)', fontSize: 12.5, margin: 0 }}>Verifying the current account…</p>}
+    </Card>
+  );
+}
+
+export function Settings({ onLogout }: { onLogout: (warning?: string, title?: string) => void }) {
   const { state: themeState, setTheme, setAccent } = useTheme();
-  const { timezone, setTimezone } = useUser();
+  const { timezone, setTimezone, clearUser } = useUser();
   const qc = useQueryClient();
   const { toasts, push } = useToasts();
 
@@ -82,6 +289,105 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [serverDraft, setServerDraft] = useState(() => (isNative() ? getApiBase() : ''));
   const [serverBusy, setServerBusy] = useState(false);
+  const [onDeviceReminders, setOnDeviceReminders] = useState(true);
+  const [permission, setPermission] = useState<ReminderPermission>('prompt');
+  const [reminderBusy, setReminderBusy] = useState(false);
+  const [reminderStatus, setReminderStatus] = useState<LocalReminderStatus | null>(null);
+
+  const refreshReminderStatus = async () => {
+    const result = await runOfflineIdentityAction(() => getLocalReminderStatus());
+    if (result.kind === 'success') setReminderStatus(result.value);
+  };
+
+  useEffect(() => {
+    if (!isNative()) return;
+    void isLocalRemindersEnabled().then(setOnDeviceReminders);
+    void reminderPermission().then(setPermission);
+    void refreshReminderStatus();
+  }, []);
+
+  useEffect(() => {
+    if (isNative() && server?.phone_reminders === false) void cancelLocalReminders(captureOfflineIdentity()).catch(() => {});
+  }, [server?.phone_reminders]);
+
+  useEffect(() => {
+    if (isNative() && permission === 'granted') void refreshReminderStatus();
+  }, [permission, tasksQ.data]);
+
+  const toggleOnDeviceReminders = async (on: boolean) => {
+    const identity = captureOfflineIdentity();
+    if (!identity) return;
+    setReminderBusy(true);
+    try {
+      const result = await runOfflineIdentityAction(async () => {
+        const tasks = tasksQ.data ?? [];
+        const assertCurrent = () => {
+          if (!isCurrentOfflineIdentity(identity)) throw new Error('Credentials changed during request.');
+        };
+        if (!on) {
+          const saved = await settingsApi.put({ phone_reminders: false });
+          assertCurrent();
+          await setLocalRemindersEnabled(false, identity);
+          assertCurrent();
+          return { serverSaved: true, settings: saved, permission: await reminderPermission() };
+        }
+        let perm = await reminderPermission();
+        assertCurrent();
+        if (perm === 'prompt') perm = await requestReminderPermission();
+        assertCurrent();
+        if (perm !== 'granted') {
+          await setLocalRemindersEnabled(false, identity);
+          return { serverSaved: false, settings: null, permission: perm };
+        }
+        const saved = await settingsApi.put({ phone_reminders: true });
+        assertCurrent();
+        await setLocalRemindersEnabled(true, identity);
+        assertCurrent();
+        await syncLocalReminders(tasks);
+        assertCurrent();
+        return { serverSaved: true, settings: saved, permission: perm };
+      });
+      if (result.kind === 'stale') return;
+      if (result.kind === 'error') {
+        let rollbackFailed = false;
+        if (on && isCurrentOfflineIdentity(identity)) {
+          try {
+            await settingsApi.put({ phone_reminders: false });
+          } catch {
+            rollbackFailed = true;
+          }
+          if (!isCurrentOfflineIdentity(identity)) return;
+          try {
+            await setLocalRemindersEnabled(false, identity);
+          } catch {
+            rollbackFailed = true;
+          }
+          if (isCurrentOfflineIdentity(identity)) {
+            qc.setQueryData(['settings'], (old: LiveSettings | undefined) => old ? { ...old, phone_reminders: false } : old);
+          }
+        }
+        push('danger', on ? 'Could not enable phone reminders' : 'Could not disable phone reminders', on
+          ? rollbackFailed
+            ? 'Phone reminders could not be fully rolled back. Review Android alarms and try again.'
+            : 'Phone reminders were rolled back. Try again.'
+          : 'Phone reminders could not be disabled. Some Android alarms may still be active.');
+        return;
+      }
+      setOnDeviceReminders(on && result.value.permission === 'granted');
+      setPermission(result.value.permission);
+      if (result.value.settings) qc.setQueryData(['settings'], result.value.settings);
+      await refreshReminderStatus();
+      if (!on) {
+        push(result.value.serverSaved ? 'ok' : 'warn', 'Phone reminders off', result.value.serverSaved ? 'Android alarms were cancelled and server acknowledgements cleared.' : 'Android alarms were cancelled. The server could not be updated, so Telegram reminders may still arrive.');
+      } else if (result.value.permission === 'granted') {
+        push('ok', 'Reminders on this phone', 'Registered alarms suppress the matching Telegram reminder.');
+      } else {
+        push('warn', 'Notifications are blocked', 'Allow notifications for DoneLog in Android settings, then turn phone reminders on.');
+      }
+    } finally {
+      setReminderBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (server) {
@@ -95,40 +401,67 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
 
   const persist = async (patch: Parameters<typeof settingsApi.put>[0], optimistic?: Partial<LiveSettings>) => {
     setSaving(true);
-    try {
-      const next = await settingsApi.put(patch);
-      qc.setQueryData(['settings'], next);
+    const result = await runOfflineIdentityAction(() => settingsApi.put(patch));
+    if (result.kind === 'success') {
+      qc.setQueryData(['settings'], result.value);
       if (optimistic) push('ok', 'Saved', 'Server is the source of truth.');
-      return next;
-    } catch (e) {
-      const err = e as SettingsApiError;
+    } else if (result.kind === 'error') {
+      const err = result.error as SettingsApiError;
       push('danger', 'Save failed', err?.body || 'Could not persist settings.');
       void settings.refetch();
-      return null;
-    } finally {
-      setSaving(false);
     }
+    setSaving(false);
+    return result.kind === 'success' ? result.value : null;
   };
 
   const saveTimezone = async (tz: string) => {
     const next = resolveTimezone(tz);
     setTimezone(next);
-    try {
-      await api.putTimezone(next);
+    const result = await runOfflineIdentityAction(() => api.putTimezone(next));
+    if (result.kind === 'stale') return;
+    if (result.kind === 'success') {
       qc.setQueryData(['settings'], (old: LiveSettings | undefined) => old ? { ...old, timezone: next } : old);
       push('ok', 'Timezone saved', next);
-    } catch {
+    } else {
       push('danger', 'Save failed', 'Could not persist timezone.');
       void settings.refetch();
     }
   };
 
   const logout = async () => {
+    const auth = captureAuth();
+    let localDataCleared: boolean | null;
+    let revocationFailed = false;
     try {
-      await api.logout();
-    } catch {}
-    await clearUserCache(qc);
-    onLogout();
+      localDataCleared = await signOutOfflineIdentity(
+        qc,
+        () => api.logout(auth),
+        (identity) => cancelLocalReminders(identity),
+      );
+    } catch (error) {
+      if (error instanceof SignOutRevocationError) {
+        localDataCleared = error.localDataCleared;
+        revocationFailed = true;
+      } else if (error instanceof CredentialPersistenceError) {
+        push('danger', 'Could not sign out safely', 'The saved sign-in token could not be removed. You are still signed in; try again.');
+        return;
+      } else {
+        push('danger', 'Could not sign out', 'The server session or phone reminders could not be cleared. You are still signed in; try again.');
+        return;
+      }
+    }
+    if (localDataCleared === null) return;
+    const signedOutAuth = { ...auth, generation: auth.generation + 1, token: null, webAccountId: null };
+    const cacheCleared = await attachmentsApi.clearCache(signedOutAuth);
+    if (!isAuthCurrent(signedOutAuth)) return;
+    clearUser();
+    const localWarning = localDataCleared && cacheCleared
+      ? undefined
+      : 'Signed out, but some cached data, queued changes, or attachment files could not be removed from this device.';
+    const warning = revocationFailed
+      ? ['You are signed out on this device, but the server session could not be revoked. Reset your password to revoke all sessions if needed.', localWarning].filter(Boolean).join(' ')
+      : localWarning;
+    onLogout(warning, revocationFailed ? 'Server sign-out incomplete' : undefined);
   };
 
   const saveServer = async () => {
@@ -137,24 +470,38 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
       push('danger', 'Check the address', 'Enter an https:// server address.');
       return;
     }
-    const previous = getApiBase();
-    // Testing the address you are already signed in to must not sign you out.
-    const unchanged = normalized.replace(/\/+$/, '') === previous.replace(/\/+$/, '');
-    setApiBase(normalized);
     setServerBusy(true);
+    let cacheCleared = true;
     try {
-      const health = await api.healthz();
-      if ((health as { _offline?: boolean })?._offline) throw new Error('offline');
-      await writeStoredServerUrl(normalized);
+      const changed = await switchNativeServer(normalized, async () => {
+        await cancelLocalReminders(captureOfflineIdentity());
+        await deactivateOfflineIdentity(qc);
+        clearUser();
+        cacheCleared = await attachmentsApi.clearCache();
+      });
       setServerDraft(normalized);
-      if (unchanged) {
+      if (!changed) {
         push('ok', 'Server reachable', `${normalized} answered /api/healthz. Nothing changed.`);
         return;
       }
-      await logout();
-    } catch {
-      setApiBase(previous);
-      push('danger', 'Could not reach that server', 'Nothing changed — check the address and Tailscale.');
+      onLogout(cacheCleared ? undefined : 'Server switched, but cached attachment files could not be removed from this device.');
+    } catch (err) {
+      const sessionRetained = captureAuth().token !== null;
+      if (err instanceof ServerSwitchError && err.stage === 'probe') {
+        push('danger', 'Could not reach that server', 'Nothing changed — check the address and Tailscale.');
+      } else if (err instanceof ServerSwitchError && err.stage === 'revoke') {
+        push('danger', 'Could not switch servers', sessionRetained
+          ? 'The server was not changed. Your current session is still signed in.'
+          : 'The server was not changed. The current session was cleared; sign in again.');
+      } else if (err instanceof ServerSwitchError && (err.stage === 'clear' || err.stage === 'persist')) {
+        push('danger', 'Signed out — server not changed', 'The current session was revoked, but the switch could not finish. You are still on the old server; try again.');
+      } else {
+        push('danger', 'Could not switch servers', 'The switch could not finish. Try again.');
+      }
+      if (!sessionRetained && !(err instanceof ServerSwitchError && err.stage === 'probe')) {
+        clearUser();
+        onLogout();
+      }
     } finally {
       setServerBusy(false);
     }
@@ -243,7 +590,7 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
             </div>
           </Card>
 
-          <Card title="Reminders" hint="per-task remind_at + a daily digest · Telegram bot for MVP">
+          <Card title="Reminders" hint="per-task phone alarms + an ack-blind daily Telegram digest">
             <div className="settings-row">
               <div style={{ flex: 1, minWidth: 0 }}>
                 <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Daily digest</b>
@@ -273,7 +620,7 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
               <div style={{ flex: 1, minWidth: 0 }}>
                 <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Telegram channel</b>
                 <span className="mono" style={{ display: 'block', fontSize: 12, color: 'var(--faint)', marginTop: 2 }}>
-                  {server.tg_connected ? `${server.tg_bot || '@hoss_donelog_bot'} · chat ${server.tg_chat || '—'}` : 'Not connected — reminders queue locally'}
+                  {server.tg_connected ? `${server.tg_bot || 'Telegram bot'} · chat ${server.tg_chat || '—'}` : 'Not connected — connect a bot for the daily digest'}
                 </span>
               </div>
               <span style={{ padding: '1px 6px', borderRadius: 5, fontSize: 10.5, border: '1px solid', fontFamily: 'var(--mono)', color: server.tg_connected ? 'var(--ok)' : 'var(--danger)', borderColor: server.tg_connected ? 'var(--ok)' : 'var(--danger)' }}>
@@ -289,12 +636,46 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
             <TelegramPairing push={push} />
             <Sect>Digest preview · what the scheduler sends</Sect>
             <div className="mono" style={{ border: '1px solid var(--line)', borderRadius: 12, background: 'var(--bg)', padding: 12, fontSize: 11.5, lineHeight: 1.7, color: 'var(--dim)', whiteSpace: 'pre-wrap', maxHeight: 190, overflow: 'auto' }}>
-              {digestOn ? buildDigestPreview(tasksQ.data ?? [], timezone) : 'Daily digest is off.\nPer-task reminders still fire at remind_at.'}
+              {digestOn ? buildDigestPreview(tasksQ.data ?? [], timezone) : 'Daily digest is off.\nPer-task delivery depends on your connected channels.'}
             </div>
             <button className="btn" style={{ marginTop: 10 }} onClick={() => push('ok', 'Test digest sent', server.tg_connected ? `${server.tg_bot} · chat ${server.tg_chat}` : 'Not connected — sent as a preview instead.')}>
               Send a test digest now
             </button>
           </Card>
+
+          {isNative() && (
+            <Card title="Reminders on this phone" hint="local alarms · they fire even when the server is off">
+              <div className="settings-row">
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Schedule reminders locally</b>
+                  <span style={{ display: 'block', fontSize: 12, color: 'var(--faint)', marginTop: 2, lineHeight: 1.45 }}>
+                    Every open task with a reminder time gets an alarm on this phone, independent of the server and its Telegram digest.
+                  </span>
+                </div>
+                <Switch on={onDeviceReminders && server.phone_reminders !== false} label="Local reminders" disabled={reminderBusy} onChange={(v) => void toggleOnDeviceReminders(v)} />
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'var(--mono)', fontSize: 11.5, padding: '7px 0', borderTop: '1px solid var(--line-soft)' }}>
+                <span style={{ flex: 1, color: 'var(--dim)' }}>Notification permission</span>
+                <span style={{ color: permission === 'granted' ? 'var(--ok)' : permission === 'denied' ? 'var(--danger)' : 'var(--dim)' }}>
+                  {permission === 'granted' ? 'granted' : permission === 'denied' ? 'blocked — enable in Android settings' : 'not asked yet'}
+                </span>
+              </div>
+              <div aria-live="polite" className="mono" style={{ marginTop: 10, padding: '9px 0 0', borderTop: '1px solid var(--line-soft)', fontSize: 11.5, lineHeight: 1.6, color: 'var(--dim)' }}>
+                Alarms registered: {reminderStatus?.registered ?? '—'} · next: {reminderStatus?.nextAt ? fmtUserTime(reminderStatus.nextAt, timezone) : '—'} · exact: {reminderStatus?.exact ?? '—'} · last checked: {reminderStatus?.lastChecked ? fmtUserTime(reminderStatus.lastChecked, timezone) : '—'}
+              </div>
+              {reminderStatus?.exact === 'off' && (
+                <button className="btn" style={{ marginTop: 8 }} onClick={() => void openExactAlarmSettings().then(refreshReminderStatus)}>
+                  Allow exact alarms in Android settings
+                </button>
+              )}
+              <p style={{ margin: '10px 0 0', fontSize: 12, color: 'var(--faint)', lineHeight: 1.5 }}>
+                DoneLog registers the nearest 200 reminders within 60 days. A registered phone alarm suppresses the matching Telegram reminder; the daily digest is unchanged. Overdue reminders catch up once.
+              </p>
+              <p style={{ margin: '7px 0 0', fontSize: 12, color: 'var(--faint)', lineHeight: 1.5 }}>
+                Alarms survive a reboot. If Android has been killing DoneLog from its battery saver, exempt the app so the reminders keep firing.
+              </p>
+            </Card>
+          )}
 
           <Card title="Categories" hint="user data · archiving keeps every historical record intact">
             <CategoryEditor push={push} />
@@ -370,14 +751,16 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
             </div>
           </Card>
 
+          <LegacyOutboxRecovery qc={qc} push={push} />
+
           <Card title="Export & backup" hint="One JSON snapshot + one Markdown file per month">
             <button className="btn primary" onClick={() => setExportOpen(true)}>Export &amp; backup</button>
-            <p style={{ color: 'var(--faint)', fontSize: 12, margin: '10px 0 0' }}>SQLite lives in ./data — backed up with /opt/stacks.</p>
+            <p style={{ color: 'var(--faint)', fontSize: 12, margin: '10px 0 0' }}>SQLite lives in ./data — back up that directory and your exports.</p>
           </Card>
 
           <Card title="Session" hint="One user · password login · httpOnly session cookie">
             <p style={{ color: 'var(--dim)', fontSize: 13.5, margin: '0 0 12px', lineHeight: 1.5 }}>
-              Signing out returns you to the login page. Your data, themes and offline queue stay on this device and the server.
+              Signing out removes this account’s cached data and pending queue from this device. Your server data stays intact.
             </p>
             <button className="btn logout-btn" onClick={() => setConfirmLogout(true)}>Log out</button>
             {confirmLogout && (
@@ -407,10 +790,10 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
                 style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-2)', color: 'var(--text)', fontSize: 13 }}
               />
               <button className="btn" style={{ marginTop: 8 }} disabled={serverBusy} onClick={() => void saveServer()}>
-                {serverBusy ? 'Checking…' : 'Test & save'}
+                {serverBusy ? 'Switching…' : 'Test & save'}
               </button>
               <p style={{ color: 'var(--faint)', fontSize: 12, margin: '8px 0 0', lineHeight: 1.5 }}>
-                Changing the address signs you out, so the next login uses it.
+                The new address is checked without credentials. Your current session is revoked before the phone switches.
               </p>
             </Card>
           )}
@@ -458,30 +841,28 @@ function TelegramPairing({ push }: { push: (tone: 'ok' | 'warn' | 'danger' | 'in
       return;
     }
     setBusy(true);
-    try {
-      const next = await settingsApi.telegramConnect(token, chatId);
-      qc.setQueryData(['settings'], next);
+    const result = await runOfflineIdentityAction(() => settingsApi.telegramConnect(token, chatId));
+    if (result.kind === 'success') {
+      qc.setQueryData(['settings'], result.value);
       setToken('');
-      push('ok', 'Telegram connected', next.tg_bot || 'Test message sent.');
-    } catch (e) {
-      const apiErr = e as SettingsApiError;
+      push('ok', 'Telegram connected', result.value.tg_bot || 'Test message sent.');
+    } else if (result.kind === 'error') {
+      const apiErr = result.error as SettingsApiError;
       push('danger', 'Telegram connect failed', apiErr?.body || 'Nothing was stored — check the token and chat ID.');
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
 
   const disconnect = async () => {
     setBusy(true);
-    try {
-      const next = await settingsApi.telegramDisconnect();
-      qc.setQueryData(['settings'], next);
+    const result = await runOfflineIdentityAction(() => settingsApi.telegramDisconnect());
+    if (result.kind === 'success') {
+      qc.setQueryData(['settings'], result.value);
       push('ok', 'Telegram disconnected');
-    } catch {
+    } else if (result.kind === 'error') {
       push('danger', 'Disconnect failed');
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
 
   return (
@@ -501,7 +882,7 @@ function TelegramPairing({ push }: { push: (tone: 'ok' | 'warn' | 'danger' | 'in
       <input
         type="text"
         inputMode="numeric"
-        placeholder="Chat ID · e.g. 88421207 (auto-detected after /start)"
+        placeholder="Chat ID · optional; auto-detected after /start"
         name="donelog-tg-chat"
         autoComplete="off"
         data-lpignore="true"
@@ -536,6 +917,13 @@ function CategoryEditor({ push }: { push: (tone: 'ok' | 'warn' | 'danger' | 'inf
     push('ok', label);
   };
   const fail = () => push('danger', 'Category change failed', 'Name must be unique; color must be #RRGGBB.');
+  const change = async (action: () => Promise<unknown>, onSuccess: () => void) => {
+    setBusy(true);
+    const result = await runOfflineIdentityAction(action);
+    if (result.kind === 'success') onSuccess();
+    else if (result.kind === 'error') fail();
+    setBusy(false);
+  };
 
   const add = async () => {
     const n = name.trim();
@@ -543,64 +931,26 @@ function CategoryEditor({ push }: { push: (tone: 'ok' | 'warn' | 'danger' | 'inf
       push('danger', 'Name required', 'Give the category a name.');
       return;
     }
-    setBusy(true);
-    try {
-      await settingsApi.createCategory(n, color);
+    await change(() => settingsApi.createCategory(n, color), () => {
       setName('');
       done('Category added');
-    } catch {
-      fail();
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const rename = async (id: number, next: string) => {
-    setBusy(true);
-    try {
-      await settingsApi.patchCategory(id, { name: next });
-      done('Renamed');
-    } catch {
-      fail();
-    } finally {
-      setBusy(false);
-    }
+    await change(() => settingsApi.patchCategory(id, { name: next }), () => done('Renamed'));
   };
 
   const recolor = async (id: number, next: string) => {
-    setBusy(true);
-    try {
-      await settingsApi.patchCategory(id, { color: next });
-      done('Color updated');
-    } catch {
-      fail();
-    } finally {
-      setBusy(false);
-    }
+    await change(() => settingsApi.patchCategory(id, { color: next }), () => done('Color updated'));
   };
 
   const archive = async (id: number) => {
-    setBusy(true);
-    try {
-      await settingsApi.archiveCategory(id);
-      done('Archived — hidden from chips');
-    } catch {
-      fail();
-    } finally {
-      setBusy(false);
-    }
+    await change(() => settingsApi.archiveCategory(id), () => done('Archived — hidden from chips'));
   };
 
   const restore = async (id: number) => {
-    setBusy(true);
-    try {
-      await settingsApi.restoreCategory(id);
-      done('Restored');
-    } catch {
-      fail();
-    } finally {
-      setBusy(false);
-    }
+    await change(() => settingsApi.restoreCategory(id), () => done('Restored'));
   };
 
   const all = categories.data ?? [];
