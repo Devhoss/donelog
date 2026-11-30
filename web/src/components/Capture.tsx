@@ -13,8 +13,8 @@ const KIND_CLASS: Record<string, string> = {
   remind: 'k-remind',
 };
 
-export function Capture({ categories }: { categories: Category[] }) {
-  const [text, setText] = useState('');
+export function Capture({ categories, initialText = '' }: { categories: Category[]; initialText?: string }) {
+  const [text, setText] = useState(initialText);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [flagOn, setFlagOn] = useState(false);

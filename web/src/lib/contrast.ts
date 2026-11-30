@@ -141,5 +141,7 @@ export function applyTheme(theme: ThemeName, accentHex: string): void {
   set('--warn', hueOnTheme(SEMANTIC.warn, theme));
   set('--danger', hueOnTheme(SEMANTIC.danger, theme));
   set('--info', hueOnTheme(SEMANTIC.info, theme));
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', t.bg);
   set('--ok-ink', ratio(hueOnTheme(SEMANTIC.ok, theme), '#04120A') >= ratio(hueOnTheme(SEMANTIC.ok, theme), '#FFFFFF') ? '#04120A' : '#FFFFFF');
 }

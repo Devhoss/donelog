@@ -4,6 +4,7 @@ import { api } from './lib/api';
 import { db, outboxCount } from './lib/db';
 import { lastSynced, startSync } from './lib/sync';
 import { Login } from './components/Login';
+import { Mark, Wordmark } from './components/Brand';
 import { Capture } from './components/Capture';
 import { SearchPalette } from './components/SearchPalette';
 import { ExportModal, Toasts, useToasts } from './components/ExportModal';
@@ -52,7 +53,21 @@ function todayCairoStr(): string {
 export function App() {
   const qc = useQueryClient();
   const [authed, setAuthed] = useState<boolean | null>(null);
-  const [view, setView] = useState<View>('today');
+  const shareParams = useMemo(() => {
+    try {
+      const q = new URLSearchParams(window.location.search);
+      const parts = [q.get('title'), q.get('text'), q.get('url')].filter(Boolean);
+      return {
+        initialText: parts.length ? parts.join(' ') : '',
+        action: q.get('action'),
+        wantView: q.get('view'),
+      };
+    } catch {
+      return { initialText: '', action: null as string | null, wantView: null as string | null };
+    }
+  }, []);
+
+  const [view, setView] = useState<View>(shareParams.wantView === 'today' ? 'today' : 'today');
   const [queued, setQueued] = useState(0);
   const [syncedAt, setSyncedAt] = useState<string | null>(lastSynced.at);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -132,6 +147,10 @@ export function App() {
     if (view !== 'today') setView('today');
     window.setTimeout(() => document.getElementById('capture-input')?.focus(), 60);
   }, [view]);
+
+  useEffect(() => {
+    if (authed === true && shareParams.action === 'add') focusCapture();
+  }, [authed, shareParams.action, focusCapture]);
 
   const focusSearch = useCallback(() => {
     setSearchOpen(true);
@@ -218,12 +237,8 @@ export function App() {
     <div className="app">
       <aside className="rail" aria-label="Sidebar">
         <div className="brand">
-          <div className="mark" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#F3F5F9" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M6 3H4v18h2M18 3h2v18h-2" opacity=".55" /><path d="M7.5 12.5l3 3 6-7" />
-            </svg>
-          </div>
-          <div><h1>DoneLog</h1><small>permanent record</small></div>
+          <Mark />
+          <div><Wordmark /><small>permanent record</small></div>
         </div>
         <div className="rail-scroll">
           <nav className="nav" aria-label="Main">
@@ -347,7 +362,7 @@ export function App() {
                   <button onClick={() => setInstallDismissed(true)}>Dismiss</button>
                 </div>
               )}
-              <Capture categories={categories.data ?? []} />
+              <Capture categories={categories.data ?? []} initialText={shareParams.initialText} />
               <Today viewRequest={viewRequest} onSaveView={handleSaveView} />
             </>
           )}

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api } from '../lib/api';
+import { Mark, Wordmark } from './Brand';
 
 export function Login({ onDone }: { onDone: () => void }) {
   const [pw, setPw] = useState('');
@@ -24,7 +25,11 @@ export function Login({ onDone }: { onDone: () => void }) {
   return (
     <div className="login-wrap">
       <form className="login-card" onSubmit={(e) => void submit(e)}>
-        <h1>DoneLog</h1>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <Mark size={40} />
+          <Wordmark />
+        </div>
+        <p className="sub" style={{ fontFamily: 'var(--serif)', fontStyle: 'italic', fontSize: 20, color: 'var(--dim)' }}>Nothing is deleted.</p>
         <p className="sub">A done-list, not a to-do list. Sign in to continue.</p>
         <label htmlFor="pw" style={{ fontSize: 12, color: 'var(--faint)' }}>PASSWORD</label>
         <input id="pw" type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" />
