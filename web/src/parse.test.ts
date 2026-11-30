@@ -71,3 +71,12 @@ describe('capture parsing', () => {
     expect(parsed24.due_time).toBe('15:00');
   });
 });
+
+describe('flag punctuation', () => {
+  it.each(['Doctor appointment. Tuesday, 2 PM. #health!', 'remind!', 'x ! remind', 'call now !'])('standalone or trailing ! flags (%s)', (text) => {
+    expect(parseCapture(text, CATS, NOW).priority).toBe('flag');
+  });
+  it('does not flag glued !x', () => {
+    expect(parseCapture('not a flag!x', CATS, NOW).priority).toBe('none');
+  });
+});

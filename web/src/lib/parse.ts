@@ -74,7 +74,7 @@ export function parseCapture(raw: string, categories: Category[], now: Date = ne
     }
   }
 
-  const flagRe = /!flag\b|!\b|(?<=\w)!(?=\s|$)/g;
+  const flagRe = /!flag\b|!(?=\s|$)/g;
   while ((m = flagRe.exec(raw))) {
     priority = 'flag';
     mask(m.index, m.index + m[0].length, 'flag');
