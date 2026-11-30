@@ -125,6 +125,11 @@ export function applyTheme(theme: ThemeName, accentHex: string): void {
   set('--surface', t.surface);
   set('--surface-2', t.surface2);
   set('--raise', t.raise);
+  set('--ink-0', t.bg);
+  set('--ink-1', t.bg);
+  set('--ink-2', t.surface);
+  set('--ink-3', t.surface2);
+  set('--ink-4', t.raise);
   set('--line', t.line);
   set('--line-soft', t.lineSoft);
   set('--text', t.text);
