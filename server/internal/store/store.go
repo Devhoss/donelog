@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -314,12 +315,29 @@ func (s *Store) CreateTask(in CreateInput) (Task, bool, error) {
 	if err != nil {
 		return Task{}, false, err
 	}
+	remindAt := in.RemindAt
 	reminderInt := 0
 	if in.ReminderEnabled != nil && *in.ReminderEnabled {
 		reminderInt = 1
+		if remindAt == nil && in.DueAt != nil && *in.DueAt != "" {
+			day, err := time.ParseInLocation("2006-01-02", *in.DueAt, s.Location())
+			if err == nil {
+				tm := "09:00"
+				if in.DueTime != nil && *in.DueTime != "" {
+					tm = *in.DueTime
+				}
+				parts := strings.Split(tm, ":")
+				if len(parts) == 2 {
+					h, _ := strconv.Atoi(parts[0])
+					mm, _ := strconv.Atoi(parts[1])
+					v := time.Date(day.Year(), day.Month(), day.Day(), h, mm, 0, 0, s.Location()).UTC().Format(time.RFC3339)
+					remindAt = &v
+				}
+			}
+		}
 	}
 	res, err := tx.Exec(`INSERT INTO tasks(user_id,client_op_id,title,category_id,status,notes,priority,due_at,due_time,recurrence,instance_date,remind_at,reminder_enabled,seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		in.UserID, nullStr(in.ClientOpID), title, in.CategoryID, "open", in.Notes, priority, in.DueAt, in.DueTime, recurrence, instanceDate, in.RemindAt, reminderInt, seq, nowStr, nowStr)
+		in.UserID, nullStr(in.ClientOpID), title, in.CategoryID, "open", in.Notes, priority, in.DueAt, in.DueTime, recurrence, instanceDate, remindAt, reminderInt, seq, nowStr, nowStr)
 	if err != nil {
 		return Task{}, false, err
 	}
@@ -509,6 +527,22 @@ func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
 	}
 	if in.ReminderEnabled != nil {
 		cur.ReminderEnabled = *in.ReminderEnabled
+	}
+	if cur.ReminderEnabled && cur.RemindAt == nil && cur.DueAt != nil && *cur.DueAt != "" {
+		day, err := time.ParseInLocation("2006-01-02", *cur.DueAt, s.Location())
+		if err == nil {
+			tm := "09:00"
+			if cur.DueTime != nil && *cur.DueTime != "" {
+				tm = *cur.DueTime
+			}
+			parts := strings.Split(tm, ":")
+			if len(parts) == 2 {
+				h, _ := strconv.Atoi(parts[0])
+				mm, _ := strconv.Atoi(parts[1])
+				v := time.Date(day.Year(), day.Month(), day.Day(), h, mm, 0, 0, s.Location()).UTC().Format(time.RFC3339)
+				cur.RemindAt = &v
+			}
+		}
 	}
 	seq, err := nextSeq(tx)
 	if err != nil {

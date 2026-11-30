@@ -209,6 +209,30 @@ func TestCreateKeepsReminder(t *testing.T) {
 	}
 }
 
+func TestCreateRemindDefaultsToDueTime(t *testing.T) {
+	env := setup(t)
+	resp, err := env.do("POST", "/api/tasks", map[string]any{
+		"title": "Dentist", "reminder_enabled": true, "due_at": "2026-11-10", "due_time": "14:00",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := decodeTask(t, resp)
+	if tr.Task.RemindAt == nil {
+		t.Fatalf("remind_at not defaulted from due time: %+v", tr.Task)
+	}
+	resp2, err := env.do("POST", "/api/tasks", map[string]any{
+		"title": "No time task", "reminder_enabled": true, "due_at": "2026-11-10",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr2 := decodeTask(t, resp2)
+	if tr2.Task.RemindAt == nil {
+		t.Fatalf("remind_at not defaulted to 09:00: %+v", tr2.Task)
+	}
+}
+
 func TestConcurrentWritesSeqNoGaps(t *testing.T) {
 	env := setup(t)
 	const n = 20
