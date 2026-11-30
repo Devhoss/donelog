@@ -317,8 +317,7 @@ export function App() {
               placeholder="Search the whole ledger…"
               aria-label="Search the whole ledger"
               value={searchText}
-              onChange={(e) => { setSearchText(e.target.value); setSearchOpen(true); }}
-              onFocus={() => setSearchOpen(true)}
+              onChange={(e) => { setSearchText(e.target.value); setSearchOpen(e.target.value.length > 0); }}
               onKeyDown={(e) => { if (e.key === 'Escape') { setSearchOpen(false); (e.target as HTMLInputElement).blur(); } }}
               autoComplete="off"
             />
