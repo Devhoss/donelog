@@ -1,7 +1,7 @@
 services:
   donelog:
     build:
-      context: ./server
+      context: .
       dockerfile: Dockerfile
     image: donelog:latest
     container_name: donelog

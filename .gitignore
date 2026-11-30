@@ -1,5 +1,7 @@
 node_modules/
 dist/
+server/internal/api/web-dist/*
+!server/internal/api/web-dist/.gitkeep
 data/
 *.db
 *.db-wal

@@ -93,6 +93,7 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /changes", a.requireAuth(a.changes))
 	mux.HandleFunc("GET /api/events", a.requireAuth(a.events))
 	mux.HandleFunc("GET /events", a.requireAuth(a.events))
+	mux.Handle("/", a.webHandler())
 	return mux
 }
 
