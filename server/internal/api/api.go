@@ -300,7 +300,11 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) authState(w http.ResponseWriter, r *http.Request) {
 	user, ok := userFromRequest(r)
-	writeJSON(w, http.StatusOK, map[string]any{"authed": ok, "user": user})
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{"authed": false, "user": nil})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"authed": true, "user": user})
 }
 
 func (a *API) me(w http.ResponseWriter, r *http.Request) {

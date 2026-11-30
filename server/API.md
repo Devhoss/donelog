@@ -252,7 +252,7 @@ never touch another user's row.
 
 ### Export
 
-- `GET /api/export.json` → `200 {"tasks","activity","categories","settings","exported_at"}` — full ledger snapshot; `settings` is the public shape above (no token).
+- `GET /api/export.json` → `200 {"tasks","activity","categories","settings","exported_at"}` — full ledger snapshot; `settings` is the session user's public shape above (no token).
 - `GET /api/export/markdown?month=YYYY-MM` (default current month, Africa/Cairo) → `200 text/markdown`. Format:
 
   ```markdown
@@ -279,7 +279,7 @@ never touch another user's row.
 
 ### Scheduler / reminders (in-process)
 
-- `main` runs a 30s ticker goroutine. Each tick: (a) sends due per-task reminders (`reminder_enabled && remind_at <= now && status in (open,deferred)`, not already recorded); (b) at or after `digest_time` (Africa/Cairo) on the current day, if `digest_on`, sends the daily digest `DoneLog · <date>` with `DUE TODAY (n)`, `OVERDUE (n)`, `FLAGGED (n)` sections. Both go through the Telegram transport interface (real HTTP POST in production, fake in tests).
-- Dedupe table `sent_reminders(dedupe_key PK, sent_at)`: per-task keys `task:<id>:<remind_at>`, digest keys `digest:YYYY-MM-DD`. Survives restarts, so each reminder/digest sends exactly once.
+- `main` runs a 30s ticker goroutine. Each tick: (a) sends due per-task reminders (`reminder_enabled && remind_at <= now && status in (open,deferred)`, not already recorded) to **every paired user** — each user receives the shared-ledger reminder on their own paired chat; (b) for **each user**, at or after their `digest_time` in **their own timezone** on the current day, if their `digest_on` is set and they are paired, sends the daily digest `DoneLog · <date>` with `DUE TODAY (n)`, `OVERDUE (n)`, `FLAGGED (n)` sections (content is the shared ledger, delivered per user). Both go through the Telegram transport interface (real HTTP POST in production, fake in tests).
+- Dedupe table `sent_reminders(dedupe_key PK, sent_at)`: per-task keys `task:<id>:<remind_at>:user:<user_id>`, digest keys `digest:YYYY-MM-DD:user:<user_id>`. Survives restarts, so each reminder/digest sends exactly once per user.
 - Retry with backoff (100ms/200ms/400ms) on Telegram 5xx / network errors; on 4xx the send is recorded and skipped (no retry). A message that fails with 5xx after retries is **not** recorded and is retried on the next tick.
 - Telegram base URL: env `DONELOG_TELEGRAM_API_BASE` (default `https://api.telegram.org`).
