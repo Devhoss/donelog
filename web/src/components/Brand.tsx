@@ -12,6 +12,7 @@ export function Mark({ size = 34 }: { size?: number }) {
       <g fill="none" stroke="var(--text)" strokeLinecap="round" strokeLinejoin="round">
         <rect x="9" y="9" width="46" height="46" rx="13" strokeWidth="5" />
         <path d="M19 32l9 9 15-17" strokeWidth="6.5" />
+        <path d="M32 46h12" strokeWidth="6.5" />
       </g>
     </svg>
   );
