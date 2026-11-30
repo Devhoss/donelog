@@ -18,14 +18,14 @@ export function Mark({ size = 34 }: { size?: number }) {
   );
 }
 
-export function Wordmark() {
+export function Wordmark({ size = 19 }: { size?: number }) {
   return (
     <span
       style={{
         fontFamily: "'Inter', var(--sans)",
         fontWeight: 700,
         letterSpacing: '-0.045em',
-        fontSize: 19,
+        fontSize: size,
         color: 'var(--text)',
         whiteSpace: 'nowrap',
       }}

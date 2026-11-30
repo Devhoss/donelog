@@ -74,6 +74,7 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
   const [defaultCatId, setDefaultCatId] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [confirmLogout, setConfirmLogout] = useState(false);
 
   useEffect(() => {
     if (server) {
@@ -112,7 +113,7 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
   return (
     <div>
       <p style={{ fontFamily: 'var(--serif)', fontSize: 34, lineHeight: 1.1, letterSpacing: '-.02em', margin: '0 0 18px', maxWidth: 520 }}>
-        Make it <em style={{ color: 'var(--ok)', fontStyle: 'italic' }}>yours</em>, without a redeploy.
+        Make it <em style={{ color: 'var(--accent)', fontStyle: 'italic' }}>yours</em>, without a redeploy.
       </p>
 
       {settings.isLoading && <p>Loading…</p>}
@@ -294,10 +295,21 @@ export function Settings({ onLogout }: { onLogout: () => void }) {
             <p style={{ color: 'var(--faint)', fontSize: 12, margin: '10px 0 0' }}>SQLite lives in ./data — backed up with /opt/stacks.</p>
           </Card>
 
-          <div className="settings-row">
-            <span style={{ flex: 1 }}>Session</span>
-            <button className="btn" onClick={() => void logout()}>Log out</button>
-          </div>
+          <Card title="Session" hint="One user · password login · httpOnly session cookie">
+            <p style={{ color: 'var(--dim)', fontSize: 13.5, margin: '0 0 12px', lineHeight: 1.5 }}>
+              Signing out returns you to the login page. Your data, themes and offline queue stay on this device and the server.
+            </p>
+            <button className="btn logout-btn" onClick={() => setConfirmLogout(true)}>Log out</button>
+            {confirmLogout && (
+              <div className="logout-confirm" role="alertdialog" aria-label="Confirm log out">
+                <p>Log out of DoneLog on this device?</p>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                  <button className="btn ghost" onClick={() => setConfirmLogout(false)}>Cancel</button>
+                  <button className="btn logout-btn" onClick={() => void logout()}>Yes, log out</button>
+                </div>
+              </div>
+            )}
+          </Card>
         </div>
       )}
 

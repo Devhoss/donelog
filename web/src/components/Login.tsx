@@ -23,18 +23,19 @@ export function Login({ onDone }: { onDone: () => void }) {
   };
 
   return (
-    <div className="login-wrap">
-      <form className="login-card" onSubmit={(e) => void submit(e)}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <Mark size={40} />
-          <Wordmark />
+    <div className="login-wrap" style={{ background: 'var(--ink-0)' }}>
+      <form className="login-card" onSubmit={(e) => void submit(e)} style={{ width: 'min(420px,94vw)', padding: 36 }}>
+        <div style={{ textAlign: 'center', marginBottom: 28 }}>
+          <Mark size={56} />
+          <div style={{ marginTop: 16 }}><Wordmark size={30} /></div>
+          <p style={{ fontFamily: 'var(--serif)', fontStyle: 'italic', fontSize: 22, color: 'var(--dim)', margin: '10px 0 0' }}>Nothing is deleted.</p>
         </div>
-        <p className="sub" style={{ fontFamily: 'var(--serif)', fontStyle: 'italic', fontSize: 20, color: 'var(--dim)' }}>Nothing is deleted.</p>
-        <p className="sub">A done-list, not a to-do list. Sign in to continue.</p>
-        <label htmlFor="pw" style={{ fontSize: 12, color: 'var(--faint)' }}>PASSWORD</label>
-        <input id="pw" type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" />
+        <p className="sub" style={{ textAlign: 'center' }}>A done-list, not a to-do list.</p>
+        <label htmlFor="pw" style={{ fontSize: 12, color: 'var(--faint)', letterSpacing: '.08em', textTransform: 'uppercase' }}>Password</label>
+        <input id="pw" type="password" value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="current-password" style={{ padding: 13 }} />
         <p className="err" role="alert">{err}</p>
-        <button className="btn primary" style={{ width: '100%' }} type="submit" disabled={busy || !pw}>Sign in</button>
+        <button className="btn primary" style={{ width: '100%', padding: 13, fontSize: 15 }} type="submit" disabled={busy || !pw}>Sign in</button>
+        <p className="mono" style={{ textAlign: 'center', color: 'var(--faint)', fontSize: 11, marginTop: 20 }}>DoneLog · a personal changelog · self-hosted</p>
       </form>
     </div>
   );

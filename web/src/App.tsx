@@ -337,8 +337,8 @@ export function App() {
             <span className="led" />
             {queued ? `queued ${queued}` : 'synced'}{syncedAt ? ` ${new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Cairo', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(syncedAt))}` : ''}
           </span>
-          <button className="btn ghost" onClick={() => setShortcutsOpen(true)}>Shortcuts</button>
-          <button className="btn primary" onClick={focusCapture}>New item <span className="kbd">N</span></button>
+          <button className="btn ghost shortcuts-btn" onClick={() => setShortcutsOpen(true)}>Shortcuts</button>
+          <button className="btn primary new-item" onClick={focusCapture}>New item <span className="kbd">N</span></button>
         </header>
 
         <div className="scroller">
