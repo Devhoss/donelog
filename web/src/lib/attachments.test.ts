@@ -100,7 +100,7 @@ describe('attachments API payload shapes (mock fetch)', () => {
     expect(att.id).toBe(11);
   });
 
-  it('remove DELETEs /api/attachments/:id', async () => {
+  it('remove unlinks via PATCH null task_id', async () => {
     const calls: string[] = [];
     vi.stubGlobal(
       'fetch',
@@ -111,6 +111,6 @@ describe('attachments API payload shapes (mock fetch)', () => {
     );
     await attachmentsApi.remove(11);
     expect(calls[0]).toContain('api/attachments/11');
-    expect(calls[0]).toContain('DELETE');
+    expect(calls[0]).toContain('PATCH');
   });
 });
