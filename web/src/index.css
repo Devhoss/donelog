@@ -116,6 +116,13 @@ button{cursor:pointer;background:none;border:0;color:inherit}
   background:var(--ink-1);font-size:12px;color:var(--dim)}
 .pill.rec{color:#BF5AF2;border-color:rgba(191,90,242,.32);background:rgba(191,90,242,.09)}
 .pill.due{color:var(--warn);border-color:rgba(255,159,10,.3);background:rgba(255,159,10,.08)}
+.pill.flag{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 38%,transparent);background:color-mix(in srgb,var(--danger) 10%,transparent)}
+.pill.remind{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 38%,transparent);background:color-mix(in srgb,var(--ok) 10%,transparent)}
+.pill.time{color:var(--info);border-color:color-mix(in srgb,var(--info) 38%,transparent);background:color-mix(in srgb,var(--info) 10%,transparent)}
+.pill svg{width:11px;height:11px;flex:none}
+.cap-hint b{font-weight:400}
+.k-cat{color:#0A84FF}.k-date{color:var(--warn)}.k-rec{color:#BF5AF2}.k-bang{color:var(--danger)}
+.tog.time-on{color:var(--info);border-color:color-mix(in srgb,var(--info) 45%,transparent);background:color-mix(in srgb,var(--info) 10%,transparent)}
 .sync{display:inline-flex;align-items:center;gap:7px;padding:5px 10px;border-radius:999px;border:1px solid var(--line);
   background:var(--ink-1);font-family:var(--mono);font-size:11px;color:var(--faint);white-space:nowrap}
 .sync .led{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none;box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 18%,transparent)}

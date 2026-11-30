@@ -83,12 +83,11 @@ export function Capture({ categories, initialText = '' }: { categories: Category
   const effDueTime = parsed.due_time || timeOn;
   const effFlag = parsed.priority === 'flag' || flagOn;
   const effRemind = parsed.reminder_enabled || bellOn;
-  const metaBits: string[] = [];
-  if (parsed.due_at) metaBits.push(parsed.due_at + (effDueTime ? ' ' + effDueTime : ''));
-  if (parsed.category_name) metaBits.push(parsed.category_name);
-  if (parsed.recurrence !== 'none') metaBits.push(parsed.recurrence);
-  if (effFlag) metaBits.push('flag');
-  if (effRemind) metaBits.push('remind' + (effRemind && parsed.remind_at ? ' → Telegram' : ''));
+  const catName = parsed.category_name;
+  const parsedCat = catName ? categories.find((c) => c.name.toLowerCase() === catName.toLowerCase()) : undefined;
+  const flagIcon = (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M5 21V4h13l-2.5 4L18 12H5" /></svg>);
+  const bellIcon = (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true"><path d="M6 9a6 6 0 1 1 12 0c0 4 1.5 5.5 1.5 5.5h-15S6 13 6 9" /><path d="M10 18a2 2 0 0 0 4 0" /></svg>);
+  const clockIcon = (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></svg>);
 
   return (
     <div className="capture">
@@ -153,7 +152,7 @@ export function Capture({ categories, initialText = '' }: { categories: Category
         >
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"><path d="M6 9a6 6 0 1 1 12 0c0 4 1.5 5.5 1.5 5.5h-15S6 13 6 9" /><path d="M10 18a2 2 0 0 0 4 0" /></svg>Remind
         </button>
-        <label className="tog" title="Due time (optional)">
+        <label className={`tog${effDueTime ? ' time-on' : ''}`} title="Due time (optional)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></svg>
           <input
             type="time"
@@ -162,19 +161,27 @@ export function Capture({ categories, initialText = '' }: { categories: Category
             aria-label="Due time"
           />
         </label>
-        <span className="cap-hint mono">try: #Money · tomorrow / Friday / Nov 10 / in 3 days · monthly</span>
+        <span className="cap-hint mono">try: <b className="k-cat">#Money</b> · <b className="k-date">tomorrow / Friday / Nov 10 / in 3 days</b> · <b className="k-rec">monthly</b> · <b className="k-bang">!</b> · <b style={{ color: 'var(--ok)' }}>remind</b></span>
       </div>
       <div className="cap-meta">
         {error ? (
           <span className="cap-error">{error}</span>
         ) : parsed.title ? (
-          <span className="pill due">{parsed.due_at ? `${parsed.due_at}${effDueTime ? ' ' + effDueTime : ''}` : effDueTime || 'no date'}</span>
+          <>
+            {parsed.due_at && <span className="pill due">{parsed.due_at}</span>}
+            {effDueTime && <span className="pill time">{clockIcon}{effDueTime}</span>}
+            {parsed.category_name && (
+              <span className="pill" style={parsedCat ? { color: parsedCat.color, borderColor: `color-mix(in srgb, ${parsedCat.color} 38%, transparent)`, background: `color-mix(in srgb, ${parsedCat.color} 10%, transparent)` } : undefined}>
+                <span className="cat-dot" style={{ background: parsedCat?.color ?? 'currentColor' }} />{parsed.category_name}
+              </span>
+            )}
+            {parsed.recurrence !== 'none' && <span className="pill rec">{parsed.recurrence}</span>}
+            {effFlag && <span className="pill flag">{flagIcon}flag</span>}
+            {effRemind && <span className="pill remind">{bellIcon}remind{parsed.remind_at ? ' → Telegram' : ''}</span>}
+          </>
         ) : (
           <span className="cap-meta-empty">…</span>
         )}
-        {metaBits.slice(parsed.due_at ? 1 : 0).map((bit) => (
-          <span key={bit} className={bit === 'remind' ? 'pill rec' : 'pill'}>{bit}</span>
-        ))}
       </div>
     </div>
   );
