@@ -191,6 +191,24 @@ func TestAbandonWithoutReasonIs400(t *testing.T) {
 	}
 }
 
+func TestCreateKeepsReminder(t *testing.T) {
+	env := setup(t)
+	resp, err := env.do("POST", "/api/tasks", map[string]any{
+		"title": "Dentist", "reminder_enabled": true, "remind_at": "2026-11-10T15:00:00Z",
+		"due_at": "2026-11-10", "due_time": "15:00", "priority": "flag",
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := decodeTask(t, resp)
+	if !tr.Task.ReminderEnabled || tr.Task.RemindAt == nil || *tr.Task.RemindAt != "2026-11-10T15:00:00Z" {
+		t.Fatalf("reminder lost on create: %+v", tr.Task)
+	}
+	if tr.Task.DueTime == nil || *tr.Task.DueTime != "15:00" || tr.Task.Priority != "flag" {
+		t.Fatalf("time/flag lost on create: %+v", tr.Task)
+	}
+}
+
 func TestConcurrentWritesSeqNoGaps(t *testing.T) {
 	env := setup(t)
 	const n = 20

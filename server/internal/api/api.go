@@ -184,14 +184,16 @@ func (a *API) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 type createReq struct {
-	ClientOpID string  `json:"client_op_id"`
-	Title      string  `json:"title"`
-	CategoryID *int64  `json:"category_id"`
-	Notes      string  `json:"notes"`
-	Priority   string  `json:"priority"`
-	DueAt      *string `json:"due_at"`
-	DueTime    *string `json:"due_time"`
-	Recurrence string  `json:"recurrence"`
+	ClientOpID      string  `json:"client_op_id"`
+	Title           string  `json:"title"`
+	CategoryID      *int64  `json:"category_id"`
+	Notes           string  `json:"notes"`
+	Priority        string  `json:"priority"`
+	DueAt           *string `json:"due_at"`
+	DueTime         *string `json:"due_time"`
+	Recurrence      string  `json:"recurrence"`
+	RemindAt        *string `json:"remind_at"`
+	ReminderEnabled *bool   `json:"reminder_enabled"`
 }
 
 func (a *API) createTask(w http.ResponseWriter, r *http.Request) {
@@ -203,6 +205,7 @@ func (a *API) createTask(w http.ResponseWriter, r *http.Request) {
 	t, deduped, err := a.Store.CreateTask(store.CreateInput{
 		ClientOpID: body.ClientOpID, Title: body.Title, CategoryID: body.CategoryID, Notes: body.Notes,
 		Priority: body.Priority, DueAt: body.DueAt, DueTime: body.DueTime, Recurrence: body.Recurrence,
+		RemindAt: body.RemindAt, ReminderEnabled: body.ReminderEnabled,
 	})
 	if err != nil {
 		if deduped && errors.Is(err, store.ErrConflict) {

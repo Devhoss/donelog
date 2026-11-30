@@ -36,6 +36,8 @@ export function Capture({ categories }: { categories: Category[] }) {
     const input = parsed.toInput(clientOpId);
     if (flagOn && input.priority !== 'flag') input.priority = 'flag';
     if (timeOn && !input.due_time) input.due_time = timeOn;
+    if (bellOn && !input.reminder_enabled) input.reminder_enabled = true;
+    if (bellOn && !input.remind_at && parsed.remind_at) input.remind_at = parsed.remind_at;
     try {
       const res = await api.createTask(input);
       const t = res.task;
@@ -78,12 +80,15 @@ export function Capture({ categories }: { categories: Category[] }) {
     return out;
   }, [text, parsed.tokens]);
 
+  const effDueTime = parsed.due_time || timeOn;
+  const effFlag = parsed.priority === 'flag' || flagOn;
+  const effRemind = parsed.reminder_enabled || bellOn;
   const metaBits: string[] = [];
-  if (parsed.due_at) metaBits.push(parsed.due_at + (parsed.due_time ? ' ' + parsed.due_time : ''));
+  if (parsed.due_at) metaBits.push(parsed.due_at + (effDueTime ? ' ' + effDueTime : ''));
   if (parsed.category_name) metaBits.push(parsed.category_name);
   if (parsed.recurrence !== 'none') metaBits.push(parsed.recurrence);
-  if (parsed.priority === 'flag') metaBits.push('flag');
-  if (parsed.reminder_enabled) metaBits.push('remind');
+  if (effFlag) metaBits.push('flag');
+  if (effRemind) metaBits.push('remind' + (effRemind && parsed.remind_at ? ' → Telegram' : ''));
 
   return (
     <div className="capture">
@@ -163,7 +168,7 @@ export function Capture({ categories }: { categories: Category[] }) {
         {error ? (
           <span className="cap-error">{error}</span>
         ) : parsed.title ? (
-          <span className="pill due">{parsed.due_at ? `${parsed.due_at}${parsed.due_time ? ' ' + parsed.due_time : ''}` : 'no date'}</span>
+          <span className="pill due">{parsed.due_at ? `${parsed.due_at}${effDueTime ? ' ' + effDueTime : ''}` : effDueTime || 'no date'}</span>
         ) : (
           <span className="cap-meta-empty">…</span>
         )}

@@ -94,6 +94,8 @@ type CreateInput struct {
 	DueAt      *string
 	DueTime    *string
 	Recurrence string
+	RemindAt   *string
+	ReminderEnabled *bool
 }
 
 type UpdateInput struct {
@@ -303,8 +305,12 @@ func (s *Store) CreateTask(in CreateInput) (Task, bool, error) {
 	if err != nil {
 		return Task{}, false, err
 	}
-	res, err := tx.Exec(`INSERT INTO tasks(client_op_id,title,category_id,status,notes,priority,due_at,due_time,recurrence,instance_date,seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		nullStr(in.ClientOpID), title, in.CategoryID, "open", in.Notes, priority, in.DueAt, in.DueTime, recurrence, instanceDate, seq, nowStr, nowStr)
+	reminderInt := 0
+	if in.ReminderEnabled != nil && *in.ReminderEnabled {
+		reminderInt = 1
+	}
+	res, err := tx.Exec(`INSERT INTO tasks(client_op_id,title,category_id,status,notes,priority,due_at,due_time,recurrence,instance_date,remind_at,reminder_enabled,seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		nullStr(in.ClientOpID), title, in.CategoryID, "open", in.Notes, priority, in.DueAt, in.DueTime, recurrence, instanceDate, in.RemindAt, reminderInt, seq, nowStr, nowStr)
 	if err != nil {
 		return Task{}, false, err
 	}
