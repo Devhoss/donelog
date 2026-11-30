@@ -129,7 +129,7 @@ button{cursor:pointer;background:none;border:0;color:inherit}
 .cap-hl,.cap-ta{font-size:17px;letter-spacing:-.01em;font-family:var(--ui);padding:0 2px;margin:0;border:0;line-height:1.5;
   white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}
 .cap-hl{position:absolute;inset:0;pointer-events:none;color:var(--text);overflow:hidden;top:0;bottom:0}
-.cap-hl mark{background:none;font-weight:600;padding:0;border-radius:3px}
+.cap-hl mark{background:none;font-weight:400;padding:0;border-radius:3px}
 .cap-hl mark.k-date{color:var(--warn)}
 .cap-hl mark.k-category{color:#0A84FF}
 .cap-hl mark.k-recurrence{color:#BF5AF2}
