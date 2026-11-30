@@ -72,13 +72,14 @@ export function Capture({ categories, initialText = '' }: { categories: Category
     const out: any[] = [];
     for (const t of parsed.tokens) {
       if (t.start > last) out.push(<span key={`t${last}`}>{text.slice(last, t.start)}</span>);
-      out.push(<mark key={`m${t.start}`} className={KIND_CLASS[t.kind] ?? ''}>{text.slice(t.start, t.end)}</mark>);
+      const catColor = t.kind === 'category' && t.value ? categories.find((c) => c.name.toLowerCase() === t.value!.toLowerCase())?.color : undefined;
+      out.push(<mark key={`m${t.start}`} className={KIND_CLASS[t.kind] ?? ''} style={catColor ? { color: catColor } : undefined}>{text.slice(t.start, t.end)}</mark>);
       last = t.end;
     }
     if (last < text.length) out.push(<span key="end">{text.slice(last)}</span>);
     if (out.length === 0) out.push(<span key="empty">{'\u00a0'}</span>);
     return out;
-  }, [text, parsed.tokens]);
+  }, [text, parsed.tokens, categories]);
 
   const effDueTime = parsed.due_time || timeOn;
   const effFlag = parsed.priority === 'flag' || flagOn;
