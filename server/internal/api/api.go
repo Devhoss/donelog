@@ -94,6 +94,8 @@ func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/healthz", a.healthz)
 	mux.HandleFunc("POST /api/signup", a.signup)
+	mux.HandleFunc("POST /api/reset/request", a.resetRequest)
+	mux.HandleFunc("POST /api/reset/confirm", a.resetConfirm)
 	mux.HandleFunc("POST /api/login", a.login)
 	mux.HandleFunc("POST /api/logout", a.logout)
 	mux.HandleFunc("GET /api/me", a.requireAuth(a.me))
@@ -174,6 +176,62 @@ func (a *API) issueSession(w http.ResponseWriter, user store.User, status int) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: "donelog_session", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Expires: expires})
 	writeJSON(w, status, map[string]any{"user": user})
+}
+
+func (a *API) resetRequest(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Identifier string `json:"identifier"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	identifier := strings.TrimSpace(body.Identifier)
+	if identifier == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "identifier required"})
+		return
+	}
+	user, _, err := a.Store.GetUserByIdentifier(identifier)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		return
+	}
+	token := hex.EncodeToString(raw)
+	if err := a.Store.RequestPasswordReset(user.ID, hashToken(token)); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "reset_token": token})
+}
+
+func (a *API) resetConfirm(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token    string `json:"token"`
+		Password string `json:"password"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if len(body.Password) < 8 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password too short"})
+		return
+	}
+	hash, err := hashPassword(body.Password)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		return
+	}
+	if err := a.Store.ConfirmPasswordReset(hashToken(strings.TrimSpace(body.Token)), hash); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (a *API) signup(w http.ResponseWriter, r *http.Request) {

@@ -38,6 +38,8 @@ export const api = {
   signup: (email: string, username: string, password: string) =>
     req<{ user?: Record<string, unknown> }>('api/signup', { method: 'POST', body: JSON.stringify({ email, username, password }) }),
   getMe: () => req<{ user?: Record<string, unknown> } & Record<string, unknown>>('api/me'),
+  resetRequest: (identifier: string) => req<{ reset_token?: string; ok?: boolean }>('api/reset/request', { method: 'POST', body: JSON.stringify({ identifier }) }),
+  resetConfirm: (token: string, password: string) => req<{ ok?: boolean }>('api/reset/confirm', { method: 'POST', body: JSON.stringify({ token, password }) }),
   putTimezone: (timezone: string) => req<{ user?: Record<string, unknown> }>('api/me/timezone', { method: 'PUT', body: JSON.stringify({ timezone }) }),
   logout: () => req<{ ok: boolean }>('api/logout', { method: 'POST' }),
   healthz: () => req<{ ok: boolean }>('api/healthz'),

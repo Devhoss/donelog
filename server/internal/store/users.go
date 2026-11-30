@@ -148,3 +148,40 @@ func (s *Store) invalidateLocation() {
 	defer s.locMu.Unlock()
 	s.locCached = nil
 }
+
+func (s *Store) RequestPasswordReset(userID int64, tokenHash string) error {
+	exp := s.now().Add(time.Hour)
+	_, err := s.DB.Exec(`INSERT INTO password_resets(user_id,token_hash,expires_at,created_at) VALUES(?,?,?,?)`, userID, tokenHash, fmtTime(exp), fmtTime(s.now()))
+	return err
+}
+
+func (s *Store) ConfirmPasswordReset(tokenHash, newHash string) error {
+	row := s.DB.QueryRow(`SELECT id,user_id,expires_at,used_at FROM password_resets WHERE token_hash=? ORDER BY id DESC LIMIT 1`, tokenHash)
+	var id, userID int64
+	var expires string
+	var used sql.NullString
+	if err := row.Scan(&id, &userID, &expires, &used); err != nil {
+		return fmt.Errorf("%w: invalid or expired token", ErrBadRequest)
+	}
+	if used.Valid {
+		return fmt.Errorf("%w: invalid or expired token", ErrBadRequest)
+	}
+	if exp, perr := time.Parse(time.RFC3339, expires); perr == nil && s.now().After(exp) {
+		return fmt.Errorf("%w: invalid or expired token", ErrBadRequest)
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE users SET password_hash=? WHERE id=?`, newHash, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE password_resets SET used_at=? WHERE id=?`, fmtTime(s.now()), id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id=?`, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

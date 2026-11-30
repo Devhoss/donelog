@@ -417,6 +417,73 @@ func TestTelegramConnectSuccess(t *testing.T) {
 	}
 }
 
+func TestPasswordResetFlow(t *testing.T) {
+	env := setup(t)
+	// signup a user
+	resp, err := env.do("POST", "/api/signup", map[string]string{"email": "reset@example.com", "username": "resetter", "password": "old-password-1"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	rresp, err := env.do("POST", "/api/reset/request", map[string]string{"identifier": "reset@example.com"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rr struct {
+		ResetToken string `json:"reset_token"`
+	}
+	if err := json.NewDecoder(rresp.Body).Decode(&rr); err != nil {
+		t.Fatal(err)
+	}
+	rresp.Body.Close()
+	if rr.ResetToken == "" {
+		t.Fatal("expected reset_token in response")
+	}
+	// wrong token is rejected
+	bad, err := env.do("POST", "/api/reset/confirm", map[string]string{"token": "deadbeef", "password": "new-password-1"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad.Body.Close()
+	if bad.StatusCode != 400 {
+		t.Fatalf("bad token status %d, want 400", bad.StatusCode)
+	}
+	// correct token resets; old password stops working, new one works
+	good, err := env.do("POST", "/api/reset/confirm", map[string]string{"token": rr.ResetToken, "password": "new-password-1"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	good.Body.Close()
+	if good.StatusCode != 200 {
+		t.Fatalf("reset status %d", good.StatusCode)
+	}
+	oldLogin, err := env.do("POST", "/api/login", map[string]string{"identifier": "reset@example.com", "password": "old-password-1"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldLogin.Body.Close()
+	if oldLogin.StatusCode != 401 {
+		t.Fatalf("old password status %d, want 401", oldLogin.StatusCode)
+	}
+	newLogin, err := env.do("POST", "/api/login", map[string]string{"identifier": "reset@example.com", "password": "new-password-1"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newLogin.Body.Close()
+	if newLogin.StatusCode != 200 {
+		t.Fatalf("new password status %d, want 200", newLogin.StatusCode)
+	}
+	// token is single-use
+	reuse, err := env.do("POST", "/api/reset/confirm", map[string]string{"token": rr.ResetToken, "password": "another-pass-1"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reuse.Body.Close()
+	if reuse.StatusCode != 400 {
+		t.Fatalf("reused token status %d, want 400", reuse.StatusCode)
+	}
+}
+
 func TestTelegramConnectAutoDetectsChat(t *testing.T) {
 	base, closeFn := fakeTelegram(200)
 	defer closeFn()

@@ -18,6 +18,11 @@ async function fetchMe(fallback: User | null): Promise<User | null> {
 export function Login({ onDone }: { onDone: () => void }) {
   const { setUser } = useUser();
   const [mode, setMode] = useState<Mode>('login');
+  const [resetStage, setResetStage] = useState<0 | 1 | 2>(0);
+  const [showResetForm, setShowResetForm] = useState(false);
+  const [resetToken, setResetToken] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [showPw, setShowPw] = useState(false);
   const [identifier, setIdentifier] = useState('');
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
@@ -73,6 +78,40 @@ export function Login({ onDone }: { onDone: () => void }) {
     }
   };
 
+  const submitResetRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy || !identifier) return;
+    setBusy(true);
+    setErr('');
+    try {
+      const res = await api.resetRequest(identifier.trim());
+      setResetToken(res.reset_token ?? '');
+      setShowResetForm(false);
+      setResetStage(1);
+      if (!res.reset_token) setErr('Request sent — check the server log for the reset token.');
+    } catch {
+      setErr('Could not request a reset.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitResetConfirm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy || !resetToken || newPassword.length < 8) return;
+    setBusy(true);
+    setErr('');
+    try {
+      await api.resetConfirm(resetToken, newPassword);
+      setResetStage(2);
+      setPassword('');
+    } catch (err: any) {
+      setErr(err?.status === 400 ? 'Token invalid or expired — request a new one.' : 'Could not reset the password.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="login-wrap" style={{ background: 'var(--ink-0)' }}>
       <div className="login-card" style={{ width: 'min(420px,94vw)', padding: 36 }}>
@@ -86,18 +125,55 @@ export function Login({ onDone }: { onDone: () => void }) {
           <button type="button" role="tab" aria-selected={mode === 'login'} onClick={() => switchMode('login')} className={mode === 'login' ? 'btn primary' : 'btn ghost'} style={{ flex: 1, padding: 10 }}>Log in</button>
           <button type="button" role="tab" aria-selected={mode === 'signup'} onClick={() => switchMode('signup')} className={mode === 'signup' ? 'btn primary' : 'btn ghost'} style={{ flex: 1, padding: 10 }}>Create account</button>
         </div>
-        {mode === 'login' ? (
+        {showResetForm ? (
+          <form onSubmit={(e) => void submitResetRequest(e)}>
+            <p style={{ color: 'var(--dim)', fontSize: 13.5, lineHeight: 1.5 }}>Enter your email or username. A reset token is generated (valid 1 hour) and shown here — this self-hosted build has no mail server yet, so treat the token like a password.</p>
+            <label htmlFor="reset-id" style={{ fontSize: 12, color: 'var(--faint)', letterSpacing: '.08em', textTransform: 'uppercase' }}>Email or username</label>
+            <input id="reset-id" type="text" value={identifier} onChange={(e) => setIdentifier(e.target.value)} autoComplete="username" style={{ padding: 13, marginBottom: 14 }} />
+            <p className={`err${err ? ' on' : ''}`} role="alert">{err}</p>
+            <button className="btn primary" style={{ width: '100%', padding: 13, fontSize: 15 }} type="submit" disabled={busy || !identifier}>Request reset token</button>
+            <p style={{ textAlign: 'center', marginTop: 14, fontSize: 13, color: 'var(--dim)' }}>
+              <button type="button" className="btn ghost sm" onClick={() => { setShowResetForm(false); setErr(''); }}>Back to log in</button>
+            </p>
+          </form>
+        ) : mode === 'login' && resetStage === 0 ? (
           <form onSubmit={(e) => void submitLogin(e)}>
             <label htmlFor="identifier" style={{ fontSize: 12, color: 'var(--faint)', letterSpacing: '.08em', textTransform: 'uppercase' }}>Email or username</label>
             <input id="identifier" type="text" value={identifier} onChange={(e) => setIdentifier(e.target.value)} autoComplete="username" style={{ padding: 13, marginBottom: 14 }} />
             <label htmlFor="pw" style={{ fontSize: 12, color: 'var(--faint)', letterSpacing: '.08em', textTransform: 'uppercase' }}>Password</label>
-            <input id="pw" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" style={{ padding: 13 }} />
-            <p className="err" role="alert">{err}</p>
+            <div className="pw-wrap">
+              <input id="pw" type={showPw ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" style={{ padding: 13 }} />
+              <button type="button" className="pw-eye" onClick={() => setShowPw((v) => !v)} aria-label={showPw ? 'Hide password' : 'Show password'} aria-pressed={showPw}>{showPw ? 'Hide' : 'Show'}</button>
+            </div>
+            <p className={`err${err ? ' on' : ''}`} role="alert">{err}</p>
             <button className="btn primary" style={{ width: '100%', padding: 13, fontSize: 15 }} type="submit" disabled={busy || !identifier || !password}>Sign in</button>
             <p style={{ textAlign: 'center', marginTop: 14, fontSize: 13, color: 'var(--dim)' }}>
+              <button type="button" className="btn ghost sm" onClick={() => { setShowResetForm(true); setErr(''); }}>Forgot password?</button>
+            </p>
+            <p style={{ textAlign: 'center', marginTop: 6, fontSize: 13, color: 'var(--dim)' }}>
               No account yet? <button type="button" className="btn ghost sm" onClick={() => switchMode('signup')}>Create one</button>
             </p>
           </form>
+        ) : mode === 'login' ? (
+          resetStage === 1 ? (
+            <form onSubmit={(e) => void submitResetConfirm(e)}>
+              <p style={{ color: 'var(--dim)', fontSize: 13.5, lineHeight: 1.5 }}>Enter the reset token (shown after requesting) and your new password.</p>
+              <label htmlFor="reset-token" style={{ fontSize: 12, color: 'var(--faint)', letterSpacing: '.08em', textTransform: 'uppercase' }}>Reset token</label>
+              <input id="reset-token" type="text" value={resetToken} onChange={(e) => setResetToken(e.target.value)} autoComplete="off" style={{ padding: 13, marginBottom: 14 }} />
+              <label htmlFor="new-pw-reset" style={{ fontSize: 12, color: 'var(--faint)', letterSpacing: '.08em', textTransform: 'uppercase' }}>New password</label>
+              <input id="new-pw-reset" type={showPw ? 'text' : 'password'} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} autoComplete="new-password" style={{ padding: 13 }} />
+              <p className={`err${err ? ' on' : ''}`} role="alert">{err}</p>
+              <button className="btn primary" style={{ width: '100%', padding: 13, fontSize: 15 }} type="submit" disabled={busy || !resetToken || newPassword.length < 8}>Reset password</button>
+              <p style={{ textAlign: 'center', marginTop: 14, fontSize: 13, color: 'var(--dim)' }}>
+                <button type="button" className="btn ghost sm" onClick={() => setResetStage(0)}>Back to log in</button>
+              </p>
+            </form>
+          ) : (
+            <div>
+              <p style={{ color: 'var(--ok)', fontSize: 14, textAlign: 'center' }}>Password reset. Log in with your new password.</p>
+              <button className="btn primary" style={{ width: '100%', padding: 13, fontSize: 15, marginTop: 12 }} onClick={() => { setResetStage(0); setMode('login'); }}>Back to log in</button>
+            </div>
+          )
         ) : (
           <form onSubmit={(e) => void submitSignup(e)}>
             <label htmlFor="email" style={{ fontSize: 12, color: 'var(--faint)', letterSpacing: '.08em', textTransform: 'uppercase' }}>Email</label>
@@ -105,10 +181,16 @@ export function Login({ onDone }: { onDone: () => void }) {
             <label htmlFor="username" style={{ fontSize: 12, color: 'var(--faint)', letterSpacing: '.08em', textTransform: 'uppercase' }}>Username</label>
             <input id="username" type="text" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" style={{ padding: 13, marginBottom: 14 }} />
             <label htmlFor="new-pw" style={{ fontSize: 12, color: 'var(--faint)', letterSpacing: '.08em', textTransform: 'uppercase' }}>Password</label>
-            <input id="new-pw" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" style={{ padding: 13, marginBottom: 14 }} />
+            <div className="pw-wrap" style={{ marginBottom: 14 }}>
+              <input id="new-pw" type={showPw ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" style={{ padding: 13 }} />
+              <button type="button" className="pw-eye" onClick={() => setShowPw((v) => !v)} aria-label={showPw ? 'Hide password' : 'Show password'} aria-pressed={showPw}>{showPw ? 'Hide' : 'Show'}</button>
+            </div>
             <label htmlFor="confirm-pw" style={{ fontSize: 12, color: 'var(--faint)', letterSpacing: '.08em', textTransform: 'uppercase' }}>Confirm password</label>
-            <input id="confirm-pw" type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" style={{ padding: 13 }} />
-            <p className="err" role="alert">{err}</p>
+            <div className="pw-wrap">
+              <input id="confirm-pw" type={showPw ? 'text' : 'password'} value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" style={{ padding: 13 }} />
+              <button type="button" className="pw-eye" onClick={() => setShowPw((v) => !v)} aria-label={showPw ? 'Hide passwords' : 'Show passwords'} aria-pressed={showPw}>{showPw ? 'Hide' : 'Show'}</button>
+            </div>
+            <p className={`err${err ? ' on' : ''}`} role="alert">{err}</p>
             <button className="btn primary" style={{ width: '100%', padding: 13, fontSize: 15 }} type="submit" disabled={busy}>Create account</button>
             <p style={{ textAlign: 'center', marginTop: 14, fontSize: 13, color: 'var(--dim)' }}>
               Already have an account? <button type="button" className="btn ghost sm" onClick={() => switchMode('login')}>Log in</button>
