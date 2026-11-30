@@ -18,7 +18,8 @@
   --rail:264px;
   --shadow:0 24px 60px -20px rgba(0,0,0,.85);
 }
-*{box-sizing:border-box}
+*{box-sizing:border-box;color-scheme:dark}
+html[data-theme="paper"] *{color-scheme:light}
 html,body{margin:0;padding:0;background:var(--ink-0);color:var(--text);font-family:var(--ui)}
 body{
   background:
@@ -298,7 +299,9 @@ select.sel{padding:6px 10px;border-radius:var(--r-s);border:1px solid var(--line
 .login-card{width:min(390px,92vw);background:var(--ink-2);border:1px solid var(--line);border-radius:18px;padding:28px}
 .login-card h1{font-family:var(--serif);font-weight:400;font-size:34px;margin:0 0 4px}
 .login-card .sub{color:var(--dim);font-size:14px;margin:0 0 18px}
-.login-card input{width:100%;background:var(--ink-1);border:1px solid var(--line);border-radius:10px;color:var(--text);padding:12px;margin:8px 0 14px}
+.login-card input{width:100%;background:var(--ink-1);border:1px solid var(--line);border-radius:10px;color:var(--text);padding:12px;margin:8px 0 14px;color-scheme:inherit}
+.login-card input:-webkit-autofill{-webkit-box-shadow:0 0 0 60px var(--ink-1) inset;-webkit-text-fill-color:var(--text);caret-color:var(--text);transition:background-color 999999s}
+.login-card .btn.primary{justify-content:center;text-align:center}
 .login-card .err{color:var(--danger);font-size:13px;min-height:18px}
 .pw-wrap{position:relative;margin-bottom:6px}
 .pw-wrap input{width:100%;padding-right:64px!important}
