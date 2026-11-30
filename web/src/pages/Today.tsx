@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { TaskRow, useCompleteTask, useDeferTask } from '../components/TaskRow';
@@ -63,8 +63,6 @@ export function Today({
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState('');
   const [saveError, setSaveError] = useState('');
-  const [ptrText, setPtrText] = useState('');
-  const pullStart = useRef<number | null>(null);
 
   const all = useQuery({ queryKey: ['tasks', 'all'], queryFn: () => api.listTasks('all').then((r) => r.tasks) });
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => api.listCategories().then((r) => r.categories) });
@@ -142,20 +140,6 @@ export function Today({
   const catMap = useMemo(() => new Map((categories.data ?? []).map((c) => [c.id, c])), [categories.data]);
   const openTask = openId ? (all.data ?? []).find((t) => t.id === openId) ?? null : null;
 
-  const onTouchStart = (e: React.TouchEvent) => {
-    if ((window.scrollY || document.documentElement.scrollTop) <= 0) pullStart.current = e.touches[0].clientY;
-  };
-  const onTouchMove = (e: React.TouchEvent) => {
-    if (pullStart.current === null) return;
-    const dy = e.touches[0].clientY - pullStart.current;
-    setPtrText(dy > 72 ? 'Release to refresh' : dy > 8 ? 'Pull to refresh' : '');
-  };
-  const onTouchEnd = () => {
-    if (ptrText === 'Release to refresh') void all.refetch();
-    pullStart.current = null;
-    setPtrText('');
-  };
-
   const handleTab = (t: TodayTab) => {
     setTab(t);
     setFlaggedOnly(false);
@@ -174,9 +158,7 @@ export function Today({
   };
 
   return (
-    <div onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd}>
-      <div className="ptr">{ptrText}</div>
-
+    <div>
       <div className="toolbar">
         <div className="seg" role="tablist" aria-label="Scopes">
           {TABS.map(([k, label]) => (

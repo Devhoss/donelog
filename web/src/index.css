@@ -95,7 +95,7 @@ button{cursor:pointer;background:none;border:0;color:inherit}
 .search .kbd{position:absolute;right:8px}
 .search-icon-only{display:grid;width:38px;height:38px;border-radius:12px;border:1px solid var(--line);background:var(--ink-1);color:var(--dim);place-items:center;flex:none}
 .search-icon-only svg{width:17px;height:17px}
-.scroller{overflow-y:auto;overflow-x:hidden;flex:1;min-width:0;min-height:0;padding:22px 26px 90px;scroll-behavior:smooth}
+.scroller{overflow-y:auto;overflow-x:hidden;flex:1;min-width:0;min-height:0;padding:22px 26px 90px;scroll-behavior:smooth;overscroll-behavior-y:contain}
 
 .spacer{flex:1}
 
@@ -244,6 +244,15 @@ select.sel{padding:6px 10px;border-radius:var(--r-s);border:1px solid var(--line
 .empty{padding:40px 20px;text-align:center;border:1px dashed var(--line);border-radius:var(--r-m);color:var(--faint);margin:14px 0}
 .empty b{display:block;font-family:var(--serif);font-size:24px;color:var(--dim);margin-bottom:6px;font-weight:400}
 .ptr{text-align:center;color:var(--faint);font-size:12px;height:26px;font-family:var(--mono)}
+
+/* pull-to-refresh indicator (native scroll container, not window) */
+.ptr-bar{display:flex;align-items:center;justify-content:center;overflow:hidden;flex:none;
+  font-family:var(--mono);font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);
+  transition:height .2s ease,opacity .2s ease}
+.ptr-bar.spin{color:var(--text)}
+.ptr-bar.spin::after{content:"";width:8px;height:8px;margin-left:8px;border-radius:50%;
+  border:1.5px solid var(--faint);border-top-color:var(--text);animation:ptr-spin .7s linear infinite}
+@keyframes ptr-spin{to{transform:rotate(360deg)}}
 
 /* ---------- search palette ---------- */
 .search-overlay{position:fixed;inset:0;background:rgba(3,4,6,.66);backdrop-filter:blur(3px);z-index:60;

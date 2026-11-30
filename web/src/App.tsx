@@ -1,9 +1,9 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, hasNativeServerUrl, setUnauthorizedHandler } from './lib/api';
 import { isNative } from './lib/native';
 import { db, outboxCount } from './lib/db';
-import { lastSynced, startSync } from './lib/sync';
+import { lastSynced, startSync, syncNow } from './lib/sync';
 import { Login } from './components/Login';
 import { normalizeMe } from './lib/auth';
 import { fmtUserDate, fmtUserTime, todayInZone } from './lib/timezone';
@@ -20,6 +20,10 @@ const Review = lazy(() => import('./pages/Review').then((m) => ({ default: m.Rev
 const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })));
 
 type View = 'today' | 'done' | 'review' | 'settings';
+
+// Pull distance (px) that arms a refresh, and the point the indicator parks at.
+const PULL_TRIGGER = 56;
+const PULL_MAX = 84;
 
 const TITLES: Record<View, [string, string]> = {
   today: ['Today', 'the daily driver'],
@@ -58,6 +62,13 @@ export function App() {
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [installDismissed, setInstallDismissed] = useState(false);
   const { toasts, push } = useToasts();
+
+  // Pull-to-refresh drives the app's own scroll container — the window itself
+  // never scrolls, so the gesture has to be measured on .scroller.
+  const [pull, setPull] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const pullStart = useRef<number | null>(null);
 
   // A revoked or expired token drops the app back to the login screen.
   useEffect(() => {
@@ -199,6 +210,57 @@ export function App() {
     window.location.reload();
   }, []);
 
+  const refreshAll = useCallback(async () => {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: ['tasks'] }),
+      qc.invalidateQueries({ queryKey: ['categories'] }),
+      qc.invalidateQueries({ queryKey: ['review'] }),
+      qc.invalidateQueries({ queryKey: ['settings'] }),
+    ]);
+    void syncNow(qc);
+  }, [qc]);
+
+  const onPullStart = (e: React.TouchEvent) => {
+    // Sheets, drawers and modals sit inside the scroller in the DOM; a drag
+    // there belongs to them, not to the page refresh.
+    if ((e.target as HTMLElement | null)?.closest('.sheet, .drawer, .modal, .drawer-scrim, .search-overlay')) return;
+    if (refreshing) return;
+    const el = scrollerRef.current;
+    if (!el || el.scrollTop > 0) {
+      pullStart.current = null;
+      return;
+    }
+    pullStart.current = e.touches[0].clientY;
+  };
+
+  const onPullMove = (e: React.TouchEvent) => {
+    if (pullStart.current === null) return;
+    const el = scrollerRef.current;
+    if (el && el.scrollTop > 0) {
+      pullStart.current = null;
+      setPull(0);
+      return;
+    }
+    const dy = e.touches[0].clientY - pullStart.current;
+    setPull(dy <= 0 ? 0 : Math.min(dy * 0.6, PULL_MAX));
+  };
+
+  const onPullEnd = () => {
+    const started = pullStart.current !== null;
+    pullStart.current = null;
+    if (!started) return;
+    if (pull >= PULL_TRIGGER && !refreshing) {
+      setRefreshing(true);
+      setPull(PULL_TRIGGER);
+      void refreshAll().finally(() => {
+        setRefreshing(false);
+        setPull(0);
+      });
+    } else {
+      setPull(0);
+    }
+  };
+
   // Global single-key shortcuts: N capture · / search · 1-3 views · E export · Esc close.
   useEffect(() => {
     if (!authed) return;
@@ -333,7 +395,21 @@ export function App() {
           <button className="btn ghost shortcuts-btn" onClick={() => setShortcutsOpen(true)}>Shortcuts</button>
         </header>
 
-        <div className="scroller">
+        <div
+          className="scroller"
+          ref={scrollerRef}
+          onTouchStart={onPullStart}
+          onTouchMove={onPullMove}
+          onTouchEnd={onPullEnd}
+          onTouchCancel={onPullEnd}
+        >
+          <div
+            className={`ptr-bar${refreshing ? ' spin' : ''}`}
+            style={{ height: pull, opacity: pull > 0 ? 1 : 0 }}
+            aria-live="polite"
+          >
+            {refreshing ? 'Refreshing' : pull >= PULL_TRIGGER ? 'Release to refresh' : 'Pull to refresh'}
+          </div>
           {view === 'today' && (
             <>
               {deferredPrompt && !installDismissed && (

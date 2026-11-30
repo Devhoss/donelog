@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { ATTACHMENT_ACCEPT, attachmentsApi, attachmentDownloadUrl, buildMapsUrl, formatBytes, validateAttachmentFile } from '../lib/attachments';
@@ -95,6 +95,13 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
   const [msg, setMsg] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // Swipe the mobile sheet down to dismiss it, the way every other app does.
+  // Only armed when the detail body is scrolled to the top, so it never
+  // fights a normal scroll.
+  const [dragY, setDragY] = useState(0);
+  const dragStart = useRef<number | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     setTitle(task.title);
     setCategoryId(task.category_id ? String(task.category_id) : '');
@@ -182,6 +189,26 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
       else setMsg(e?.status === 400 ? (e.body || 'Invalid.') : 'Action failed.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const onSheetTouchStart = (e: React.TouchEvent) => {
+    if (!isMobile) return;
+    if ((bodyRef.current?.scrollTop ?? 0) <= 0) dragStart.current = e.touches[0].clientY;
+  };
+  const onSheetTouchMove = (e: React.TouchEvent) => {
+    if (dragStart.current === null) return;
+    const dy = e.touches[0].clientY - dragStart.current;
+    setDragY(dy > 0 ? dy : 0);
+  };
+  const onSheetTouchEnd = () => {
+    if (dragStart.current === null) return;
+    dragStart.current = null;
+    if (dragY > 90) {
+      setDragY(0);
+      onClose();
+    } else {
+      setDragY(0);
     }
   };
 
@@ -433,7 +460,21 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
   return (
     <>
       <div className="drawer-scrim" onClick={onClose} />
-      <aside className={isMobile ? 'sheet' : 'drawer'} aria-label="Task detail" role="dialog" aria-modal="true" style={{ padding: 0 }}>
+      <aside
+        className={isMobile ? 'sheet' : 'drawer'}
+        aria-label="Task detail"
+        role="dialog"
+        aria-modal="true"
+        onTouchStart={onSheetTouchStart}
+        onTouchMove={onSheetTouchMove}
+        onTouchEnd={onSheetTouchEnd}
+        onTouchCancel={onSheetTouchEnd}
+        style={{
+          padding: 0,
+          transform: dragY ? `translateY(${dragY}px)` : undefined,
+          transition: dragY ? 'none' : 'transform .22s ease',
+        }}
+      >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '16px 18px', borderBottom: '1px solid var(--line-soft)' }}>
           <span className="mono" style={{ fontSize: 10.5, letterSpacing: '.18em', textTransform: 'uppercase', color: 'var(--faint)' }}>
             T{task.id} · {task.status}
@@ -447,7 +488,7 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
           </button>
         </div>
-        <div style={{ padding: 18, overflowY: 'auto', flex: 1 }}>{body}</div>
+        <div ref={bodyRef} style={{ padding: 18, overflowY: 'auto', flex: 1 }}>{body}</div>
       </aside>
     </>
   );
