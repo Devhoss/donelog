@@ -1,0 +1,160 @@
+import * as Chrono from 'chrono-node';
+import type { Category, CreateTaskInput, Priority, Recurrence } from './types';
+
+export type TokenKind = 'text' | 'date' | 'category' | 'recurrence' | 'flag' | 'remind';
+
+export interface Token {
+  start: number;
+  end: number;
+  text: string;
+  kind: TokenKind;
+  value?: string;
+}
+
+export interface ParsedCapture {
+  input: string;
+  title: string;
+  category_id?: number;
+  category_name?: string;
+  due_at?: string;
+  due_time?: string;
+  recurrence: Recurrence;
+  priority: Priority;
+  remind_at?: string;
+  reminder_enabled: boolean;
+  tokens: Token[];
+  toInput: (clientOpId: string) => CreateTaskInput;
+}
+
+function fmtDate(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+function fmtTime(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+const RECURRENCE_WORDS: [RegExp, Recurrence][] = [
+  [/\bevery\s+day|daily\b/i, 'daily'],
+  [/\bweekly|every\s+week\b/i, 'weekly'],
+  [/\bmonthly|every\s+month\b/i, 'monthly'],
+  [/\byearly|every\s+year\b/i, 'yearly'],
+];
+
+export function parseCapture(raw: string, categories: Category[], now: Date = new Date()): ParsedCapture {
+  const tokens: Token[] = [];
+  let working = raw;
+  let category_id: number | undefined;
+  let category_name: string | undefined;
+  let priority: Priority = 'none';
+  let recurrence: Recurrence = 'none';
+  let reminder_enabled = false;
+  let remind_at: string | undefined;
+  let due_at: string | undefined;
+  let due_time: string | undefined;
+
+  const active = categories.filter((c) => !c.archived);
+  const mask = (start: number, end: number, kind: TokenKind, value?: string) => {
+    tokens.push({ start, end, text: raw.slice(start, end), kind, value });
+  };
+
+  let m: RegExpExecArray | null;
+  const hashRe = /#([A-Za-z][\w-]*)/g;
+  while ((m = hashRe.exec(raw))) {
+    const want = m[1].toLowerCase();
+    const cat = active.find((c) => c.name.toLowerCase() === want);
+    if (cat) {
+      if (category_id === undefined) {
+        category_id = cat.id;
+        category_name = cat.name;
+      }
+      mask(m.index, m.index + m[0].length, 'category', cat.name);
+    }
+  }
+
+  const flagRe = /!flag\b|!\b/g;
+  while ((m = flagRe.exec(raw))) {
+    priority = 'flag';
+    mask(m.index, m.index + m[0].length, 'flag');
+  }
+
+  for (const [re, val] of RECURRENCE_WORDS) {
+    const r = new RegExp(re.source, 'gi');
+    while ((m = r.exec(raw))) {
+      if (recurrence === 'none') recurrence = val;
+      mask(m.index, m.index + m[0].length, 'recurrence', val);
+    }
+  }
+
+  const remindRe = /\bremind\b/gi;
+  while ((m = remindRe.exec(raw))) {
+    reminder_enabled = true;
+    mask(m.index, m.index + m[0].length, 'remind');
+  }
+
+  const results = Chrono.parse(raw, now, { forwardDate: true });
+  for (const res of results) {
+    const idx = res.text ? raw.indexOf(res.text, results.indexOf(res) > 0 ? 0 : 0) : -1;
+    const startIdx = idx >= 0 ? idx : raw.indexOf(res.text);
+    if (startIdx < 0) continue;
+    const endIdx = startIdx + res.text.length;
+    const remindIdx = raw.toLowerCase().indexOf('remind');
+    const isRemindSegment = reminder_enabled && remindIdx >= 0 && startIdx > remindIdx;
+    const d = res.start.date();
+    if (isRemindSegment && !remind_at) {
+      remind_at = d.toISOString();
+      mask(startIdx, endIdx, 'remind', remind_at);
+    } else if (!due_at) {
+      due_at = fmtDate(d);
+      const hasTime = typeof res.start.get('hour') === 'number';
+      if (hasTime) due_time = fmtTime(d);
+      mask(startIdx, endIdx, 'date', due_at + (due_time ? ' ' + due_time : ''));
+    }
+  }
+
+  tokens.sort((a, b) => a.start - b.start);
+
+  const cut = new Array(raw.length).fill(false);
+  for (const t of tokens) {
+    if (t.kind === 'text') continue;
+    for (let i = t.start; i < t.end; i++) cut[i] = true;
+  }
+  let title = raw.split('').map((ch, i) => (cut[i] ? ' ' : ch)).join('');
+  title = title.replace(/\s{2,}/g, ' ').trim();
+
+  const captured = { title, category_id, category_name, due_at, due_time, recurrence, priority, remind_at, reminder_enabled };
+
+  return {
+    input: raw,
+    title: captured.title,
+    category_id: captured.category_id,
+    category_name: captured.category_name,
+    due_at: captured.due_at,
+    due_time: captured.due_time,
+    recurrence: captured.recurrence as Recurrence,
+    priority: captured.priority as Priority,
+    remind_at: captured.remind_at,
+    reminder_enabled: captured.reminder_enabled,
+    tokens,
+    toInput: (clientOpId: string): CreateTaskInput => ({
+      client_op_id: clientOpId,
+      title: captured.title,
+      category_id: captured.category_id,
+      priority: captured.priority as Priority,
+      due_at: captured.due_at,
+      due_time: captured.due_time,
+      recurrence: captured.recurrence as Recurrence,
+    }),
+  };
+}
+
+export function newClientOpId(): string {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
+  return `xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
