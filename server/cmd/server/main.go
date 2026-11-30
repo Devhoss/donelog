@@ -1,0 +1,53 @@
+package main
+
+import (
+	"log"
+	"net/http"
+	"os"
+
+	"donelog/internal/api"
+	"donelog/internal/db"
+	"donelog/internal/store"
+)
+
+func main() {
+	password := os.Getenv("DONELOG_PASSWORD")
+	if password == "" {
+		log.Fatal("DONELOG_PASSWORD required")
+	}
+	path := os.Getenv("DONELOG_DB")
+	if path == "" {
+		path = "./data/donelog.db"
+	}
+	if err := os.MkdirAll(dirOf(path), 0o755); err != nil {
+		log.Fatal(err)
+	}
+	sdb, err := db.Open(path)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer sdb.Close()
+	st := &store.Store{DB: sdb}
+	a, err := api.New(st, password)
+	if err != nil {
+		log.Fatal(err)
+	}
+	addr := os.Getenv("ADDR")
+	if addr == "" {
+		addr = ":8080"
+	}
+	log.Printf("donelog listening on %s db=%s", addr, path)
+	log.Fatal(http.ListenAndServe(addr, a.Handler()))
+}
+
+func dirOf(path string) string {
+	for i := len(path) - 1; i >= 0; i-- {
+		if path[i] == '/' || path[i] == '\\' {
+			if i == 0 {
+				return string(path[0])
+			}
+			return path[:i]
+		}
+	}
+	return "."
+}

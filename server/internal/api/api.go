@@ -1,0 +1,360 @@
+package api
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"donelog/internal/store"
+
+	"golang.org/x/crypto/argon2"
+)
+
+var PingInterval = 20 * time.Second
+
+type API struct {
+	Store        *store.Store
+	passwordHash []byte
+	salt         []byte
+	mu           sync.Mutex
+	subs         map[chan int64]struct{}
+}
+
+func New(st *store.Store, password string) (*API, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return nil, err
+	}
+	hash := argon2.IDKey([]byte(password), salt, 1, 64*1024, 4, 32)
+	a := &API{Store: st, passwordHash: hash, salt: salt, subs: make(map[chan int64]struct{})}
+	st.OnWrite = a.broadcast
+	return a, nil
+}
+
+func (a *API) verifyPassword(pw string) bool {
+	hash := argon2.IDKey([]byte(pw), a.salt, 1, 64*1024, 4, 32)
+	return subtle.ConstantTimeCompare(hash, a.passwordHash) == 1
+}
+
+func hashToken(token string) string {
+	h := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(h[:])
+}
+
+func (a *API) broadcast(seq int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for ch := range a.subs {
+		select {
+		case ch <- seq:
+		default:
+		}
+	}
+}
+
+func (a *API) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/healthz", a.healthz)
+	mux.HandleFunc("POST /api/login", a.login)
+	mux.HandleFunc("POST /api/logout", a.logout)
+	mux.HandleFunc("GET /api/tasks", a.requireAuth(a.listTasks))
+	mux.HandleFunc("POST /api/tasks", a.requireAuth(a.createTask))
+	mux.HandleFunc("GET /api/tasks/{id}", a.requireAuth(a.getTask))
+	mux.HandleFunc("PATCH /api/tasks/{id}", a.requireAuth(a.updateTask))
+	mux.HandleFunc("POST /api/tasks/{id}/complete", a.requireAuth(a.transition("complete")))
+	mux.HandleFunc("POST /api/tasks/{id}/abandon", a.requireAuth(a.transition("abandon")))
+	mux.HandleFunc("POST /api/tasks/{id}/defer", a.requireAuth(a.transition("defer")))
+	mux.HandleFunc("POST /api/tasks/{id}/reopen", a.requireAuth(a.transition("reopen")))
+	mux.HandleFunc("POST /api/tasks/{id}/skip", a.requireAuth(a.transition("skip")))
+	mux.HandleFunc("GET /api/categories", a.requireAuth(a.listCategories))
+	mux.HandleFunc("GET /api/changes", a.requireAuth(a.changes))
+	mux.HandleFunc("GET /changes", a.requireAuth(a.changes))
+	mux.HandleFunc("GET /api/events", a.requireAuth(a.events))
+	mux.HandleFunc("GET /events", a.requireAuth(a.events))
+	return mux
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+	case errors.Is(err, store.ErrBadRequest):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.Is(err, store.ErrConflict):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	default:
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+	}
+}
+
+func decodeBody(r *http.Request, v any) error {
+	if r.Body == nil {
+		return nil
+	}
+	defer r.Body.Close()
+	return json.NewDecoder(r.Body).Decode(v)
+}
+
+func (a *API) healthz(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (a *API) login(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Password string `json:"password"`
+	}
+	if err := decodeBody(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	if !a.verifyPassword(body.Password) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid password"})
+		return
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		return
+	}
+	token := hex.EncodeToString(raw)
+	expires := time.Now().Add(30 * 24 * time.Hour)
+	if err := a.Store.CreateSession(hashToken(token), expires); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: "donelog_session", Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, Expires: expires})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func sessionToken(r *http.Request) string {
+	c, err := r.Cookie("donelog_session")
+	if err != nil {
+		return ""
+	}
+	return c.Value
+}
+
+func (a *API) requireAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token := sessionToken(r)
+		if token == "" || !a.Store.ValidSession(hashToken(token)) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (a *API) logout(w http.ResponseWriter, r *http.Request) {
+	token := sessionToken(r)
+	if token != "" {
+		_ = a.Store.DeleteSession(hashToken(token))
+	}
+	http.SetCookie(w, &http.Cookie{Name: "donelog_session", Value: "", Path: "/", HttpOnly: true, MaxAge: -1})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+type createReq struct {
+	ClientOpID string  `json:"client_op_id"`
+	Title      string  `json:"title"`
+	CategoryID *int64  `json:"category_id"`
+	Notes      string  `json:"notes"`
+	Priority   string  `json:"priority"`
+	DueAt      *string `json:"due_at"`
+	DueTime    *string `json:"due_time"`
+	Recurrence string  `json:"recurrence"`
+}
+
+func (a *API) createTask(w http.ResponseWriter, r *http.Request) {
+	var body createReq
+	if err := decodeBody(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	t, deduped, err := a.Store.CreateTask(store.CreateInput{
+		ClientOpID: body.ClientOpID, Title: body.Title, CategoryID: body.CategoryID, Notes: body.Notes,
+		Priority: body.Priority, DueAt: body.DueAt, DueTime: body.DueTime, Recurrence: body.Recurrence,
+	})
+	if err != nil {
+		if deduped && errors.Is(err, store.ErrConflict) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+			return
+		}
+		writeErr(w, err)
+		return
+	}
+	if deduped {
+		writeJSON(w, http.StatusOK, map[string]any{"task": t, "deduped": true})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"task": t})
+}
+
+func (a *API) listTasks(w http.ResponseWriter, r *http.Request) {
+	view := r.URL.Query().Get("view")
+	if view == "" {
+		view = "all"
+	}
+	tasks, err := a.Store.ListTasks(view)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+}
+
+func parseID(r *http.Request) (int64, error) {
+	return strconv.ParseInt(r.PathValue("id"), 10, 64)
+}
+
+func (a *API) getTask(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
+		return
+	}
+	t, err := a.Store.GetTask(id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"task": t})
+}
+
+type updateReq struct {
+	Title           *string `json:"title"`
+	CategoryID      *int64  `json:"category_id"`
+	Notes           *string `json:"notes"`
+	Priority        *string `json:"priority"`
+	DueAt           *string `json:"due_at"`
+	DueTime         *string `json:"due_time"`
+	Recurrence      *string `json:"recurrence"`
+	DeferredUntil   *string `json:"deferred_until"`
+	RemindAt        *string `json:"remind_at"`
+	ReminderEnabled *bool   `json:"reminder_enabled"`
+}
+
+func (a *API) updateTask(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
+		return
+	}
+	var body updateReq
+	if err := decodeBody(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	t, err := a.Store.UpdateTask(id, store.UpdateInput{
+		Title: body.Title, CategoryID: body.CategoryID, Notes: body.Notes, Priority: body.Priority,
+		DueAt: body.DueAt, DueTime: body.DueTime, Recurrence: body.Recurrence, DeferredUntil: body.DeferredUntil,
+		RemindAt: body.RemindAt, ReminderEnabled: body.ReminderEnabled,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"task": t})
+}
+
+func (a *API) transition(action string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := parseID(r)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
+			return
+		}
+		var body struct {
+			Reason        string `json:"reason"`
+			DeferredUntil string `json:"deferred_until"`
+			ClientOpID    string `json:"client_op_id"`
+		}
+		_ = decodeBody(r, &body)
+		t, err := a.Store.Transition(id, store.TransitionInput{Action: action, Reason: body.Reason, DeferredUntil: body.DeferredUntil, ClientOpID: body.ClientOpID})
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"task": t})
+	}
+}
+
+func (a *API) listCategories(w http.ResponseWriter, r *http.Request) {
+	cats, err := a.Store.ListCategories()
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"categories": cats})
+}
+
+func (a *API) changes(w http.ResponseWriter, r *http.Request) {
+	sinceStr := r.URL.Query().Get("since")
+	var since int64
+	if sinceStr != "" {
+		v, err := strconv.ParseInt(sinceStr, 10, 64)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid since"})
+			return
+		}
+		since = v
+	}
+	res, err := a.Store.Changes(since)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *API) events(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "streaming unsupported"})
+		return
+	}
+	ch := make(chan int64, 16)
+	a.mu.Lock()
+	a.subs[ch] = struct{}{}
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		delete(a.subs, ch)
+		a.mu.Unlock()
+	}()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
+	ticker := time.NewTicker(PingInterval)
+	defer ticker.Stop()
+	ctx := r.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			fmt.Fprint(w, ": ping\n\n")
+			flusher.Flush()
+		case seq := <-ch:
+			payload, _ := json.Marshal(map[string]any{"type": "tasks_changed", "seq": seq})
+			fmt.Fprintf(w, "event: tasks_changed\ndata: %s\n\n", payload)
+			flusher.Flush()
+		}
+	}
+}

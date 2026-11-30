@@ -1,0 +1,776 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+var (
+	ErrNotFound   = errors.New("not found")
+	ErrBadRequest = errors.New("bad request")
+	ErrConflict   = errors.New("conflict")
+)
+
+var Cairo *time.Location
+
+func init() {
+	loc, err := time.LoadLocation("Africa/Cairo")
+	if err != nil {
+		loc = time.UTC
+	}
+	Cairo = loc
+}
+
+func NowCairo() time.Time { return time.Now().In(Cairo) }
+
+func fmtTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+func todayCairo() string { return NowCairo().Format("2006-01-02") }
+
+type Task struct {
+	ID                int64   `json:"id"`
+	ClientOpID        *string `json:"client_op_id,omitempty"`
+	Title             string  `json:"title"`
+	CategoryID        *int64  `json:"category_id,omitempty"`
+	Status            string  `json:"status"`
+	Notes             string  `json:"notes,omitempty"`
+	Priority          string  `json:"priority"`
+	DueAt             *string `json:"due_at,omitempty"`
+	DueTime           *string `json:"due_time,omitempty"`
+	CompletedAt       *string `json:"completed_at,omitempty"`
+	AbandonedAt       *string `json:"abandoned_at,omitempty"`
+	AbandonedReason   *string `json:"abandoned_reason,omitempty"`
+	DeferredUntil     *string `json:"deferred_until,omitempty"`
+	Recurrence        string  `json:"recurrence"`
+	RecurrenceAnchor  *string `json:"recurrence_anchor,omitempty"`
+	RecurrenceEndDate *string `json:"recurrence_end_date,omitempty"`
+	SeriesStoppedAt   *string `json:"series_stopped_at,omitempty"`
+	InstanceOfID      *int64  `json:"instance_of_id,omitempty"`
+	InstanceDate      *string `json:"instance_date,omitempty"`
+	RemindAt          *string `json:"remind_at,omitempty"`
+	ReminderEnabled   bool    `json:"reminder_enabled"`
+	Seq               int64   `json:"seq"`
+	CreatedAt         string  `json:"created_at"`
+	UpdatedAt         string  `json:"updated_at"`
+}
+
+type Category struct {
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
+	Color     string `json:"color"`
+	SortOrder int    `json:"sort_order"`
+	Seq       int64  `json:"seq"`
+}
+
+type Activity struct {
+	ID        int64  `json:"id"`
+	TaskID    int64  `json:"task_id"`
+	Event     string `json:"event"`
+	Note      string `json:"note,omitempty"`
+	Seq       int64  `json:"seq"`
+	CreatedAt string `json:"created_at"`
+}
+
+type ChangesResult struct {
+	Since      int64      `json:"since"`
+	Seq        int64      `json:"seq"`
+	Tasks      []Task     `json:"tasks"`
+	Activity   []Activity `json:"activity"`
+	Categories []Category `json:"categories"`
+}
+
+type CreateInput struct {
+	ClientOpID string
+	Title      string
+	CategoryID *int64
+	Notes      string
+	Priority   string
+	DueAt      *string
+	DueTime    *string
+	Recurrence string
+}
+
+type UpdateInput struct {
+	Title           *string
+	CategoryID      *int64
+	Notes           *string
+	Priority        *string
+	DueAt           *string
+	DueTime         *string
+	Recurrence      *string
+	DeferredUntil   *string
+	RemindAt        *string
+	ReminderEnabled *bool
+}
+
+type TransitionInput struct {
+	Action        string
+	Reason        string
+	DeferredUntil string
+	ClientOpID    string
+}
+
+type Store struct {
+	DB      *sql.DB
+	Now     func() time.Time
+	OnWrite func(seq int64)
+}
+
+func (s *Store) now() time.Time {
+	if s.Now != nil {
+		return s.Now().In(Cairo)
+	}
+	return NowCairo()
+}
+
+func (s *Store) notify(seq int64) {
+	if s.OnWrite != nil {
+		s.OnWrite(seq)
+	}
+}
+
+func nextSeq(tx *sql.Tx) (int64, error) {
+	var v int64
+	err := tx.QueryRow(`UPDATE meta SET value = value + 1 WHERE key='change_seq' RETURNING value`).Scan(&v)
+	return v, err
+}
+
+func insertActivity(tx *sql.Tx, taskID int64, event, note string, seq int64, now time.Time) error {
+	_, err := tx.Exec(`INSERT INTO activity_log(task_id,event,note,seq,created_at) VALUES(?,?,?,?,?)`, taskID, event, note, seq, fmtTime(now))
+	return err
+}
+
+func scanTask(row interface {
+	Scan(dest ...any) error
+}) (Task, error) {
+	var t Task
+	var clientOpID, dueAt, dueTime, completedAt, abandonedAt, abandonedReason, deferredUntil, recAnchor, recEnd, seriesStopped, instanceDate, remindAt sql.NullString
+	var categoryID, instanceOfID sql.NullInt64
+	var reminderEnabled int
+	err := row.Scan(&t.ID, &clientOpID, &t.Title, &categoryID, &t.Status, &t.Notes, &t.Priority, &dueAt, &dueTime, &completedAt, &abandonedAt, &abandonedReason, &deferredUntil, &t.Recurrence, &recAnchor, &recEnd, &seriesStopped, &instanceOfID, &instanceDate, &remindAt, &reminderEnabled, &t.Seq, &t.CreatedAt, &t.UpdatedAt)
+	if err != nil {
+		return t, err
+	}
+	t.ClientOpID = nullStrPtr(clientOpID)
+	t.CategoryID = nullIntPtr(categoryID)
+	t.DueAt = nullStrPtr(dueAt)
+	t.DueTime = nullStrPtr(dueTime)
+	t.CompletedAt = nullStrPtr(completedAt)
+	t.AbandonedAt = nullStrPtr(abandonedAt)
+	t.AbandonedReason = nullStrPtr(abandonedReason)
+	t.DeferredUntil = nullStrPtr(deferredUntil)
+	t.RecurrenceAnchor = nullStrPtr(recAnchor)
+	t.RecurrenceEndDate = nullStrPtr(recEnd)
+	t.SeriesStoppedAt = nullStrPtr(seriesStopped)
+	t.InstanceOfID = nullIntPtr(instanceOfID)
+	t.InstanceDate = nullStrPtr(instanceDate)
+	t.RemindAt = nullStrPtr(remindAt)
+	t.ReminderEnabled = reminderEnabled == 1
+	return t, nil
+}
+
+func nullStrPtr(n sql.NullString) *string {
+	if !n.Valid {
+		return nil
+	}
+	v := n.String
+	return &v
+}
+
+func nullIntPtr(n sql.NullInt64) *int64 {
+	if !n.Valid {
+		return nil
+	}
+	v := n.Int64
+	return &v
+}
+
+const taskColumns = `id,client_op_id,title,category_id,status,notes,priority,due_at,due_time,completed_at,abandoned_at,abandoned_reason,deferred_until,recurrence,recurrence_anchor,recurrence_end_date,series_stopped_at,instance_of_id,instance_date,remind_at,reminder_enabled,seq,created_at,updated_at`
+
+func getTaskTx(tx *sql.Tx, id int64) (Task, error) {
+	row := tx.QueryRow(`SELECT `+taskColumns+` FROM tasks WHERE id=?`, id)
+	t, err := scanTask(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, ErrNotFound
+	}
+	return t, err
+}
+
+func getTaskDB(db *sql.DB, id int64) (Task, error) {
+	row := db.QueryRow(`SELECT `+taskColumns+` FROM tasks WHERE id=?`, id)
+	t, err := scanTask(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return t, ErrNotFound
+	}
+	return t, err
+}
+
+func (s *Store) GetTask(id int64) (Task, error) { return getTaskDB(s.DB, id) }
+
+func validPriority(p string) bool { return p == "none" || p == "flag" }
+func validRecurrence(r string) bool {
+	switch r {
+	case "none", "daily", "weekly", "monthly", "yearly":
+		return true
+	}
+	return false
+}
+
+func validateDueTime(v string) bool {
+	if v == "" {
+		return true
+	}
+	_, err := time.Parse("15:04", v)
+	return err == nil
+}
+
+func (s *Store) CreateTask(in CreateInput) (Task, bool, error) {
+	title := strings.TrimSpace(in.Title)
+	if title == "" {
+		return Task{}, false, fmt.Errorf("%w: title required", ErrBadRequest)
+	}
+	priority := in.Priority
+	if priority == "" {
+		priority = "none"
+	}
+	if !validPriority(priority) {
+		return Task{}, false, fmt.Errorf("%w: invalid priority", ErrBadRequest)
+	}
+	recurrence := in.Recurrence
+	if recurrence == "" {
+		recurrence = "none"
+	}
+	if !validRecurrence(recurrence) {
+		return Task{}, false, fmt.Errorf("%w: invalid recurrence", ErrBadRequest)
+	}
+	if in.DueTime != nil && !validateDueTime(*in.DueTime) {
+		return Task{}, false, fmt.Errorf("%w: invalid due_time", ErrBadRequest)
+	}
+	now := s.now()
+	nowStr := fmtTime(now)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return Task{}, false, err
+	}
+	defer tx.Rollback()
+	if in.ClientOpID != "" {
+		var existingID int64
+		err := tx.QueryRow(`SELECT id FROM tasks WHERE client_op_id=?`, in.ClientOpID).Scan(&existingID)
+		if err == nil {
+			t, err := getTaskTx(tx, existingID)
+			if err != nil {
+				return Task{}, false, err
+			}
+			return t, true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return Task{}, false, err
+		}
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM processed_ops WHERE client_op_id=?`, in.ClientOpID).Scan(&n); err != nil {
+			return Task{}, false, err
+		}
+		if n > 0 {
+			return Task{}, true, fmt.Errorf("%w: client_op_id already processed", ErrConflict)
+		}
+	}
+	if in.CategoryID != nil {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM categories WHERE id=?`, *in.CategoryID).Scan(&n); err != nil {
+			return Task{}, false, err
+		}
+		if n == 0 {
+			return Task{}, false, fmt.Errorf("%w: category not found", ErrBadRequest)
+		}
+	}
+	var instanceDate *string
+	if in.DueAt != nil && *in.DueAt != "" {
+		v := *in.DueAt
+		instanceDate = &v
+	} else if recurrence != "none" {
+		v := now.Format("2006-01-02")
+		instanceDate = &v
+	}
+	seq, err := nextSeq(tx)
+	if err != nil {
+		return Task{}, false, err
+	}
+	res, err := tx.Exec(`INSERT INTO tasks(client_op_id,title,category_id,status,notes,priority,due_at,due_time,recurrence,instance_date,seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		nullStr(in.ClientOpID), title, in.CategoryID, "open", in.Notes, priority, in.DueAt, in.DueTime, recurrence, instanceDate, seq, nowStr, nowStr)
+	if err != nil {
+		return Task{}, false, err
+	}
+	id, _ := res.LastInsertId()
+	if in.ClientOpID != "" {
+		if _, err := tx.Exec(`INSERT INTO processed_ops(client_op_id,processed_at) VALUES(?,?)`, in.ClientOpID, nowStr); err != nil {
+			return Task{}, false, err
+		}
+	}
+	if err := insertActivity(tx, id, "created", "", seq, now); err != nil {
+		return Task{}, false, err
+	}
+	t, err := getTaskTx(tx, id)
+	if err != nil {
+		return Task{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Task{}, false, err
+	}
+	s.notify(seq)
+	return t, false, nil
+}
+
+func nullStr(v string) any {
+	if v == "" {
+		return nil
+	}
+	return v
+}
+
+func maxSeq(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func (s *Store) ListTasks(view string) ([]Task, error) {
+	var rows *sql.Rows
+	var err error
+	switch view {
+	case "", "all":
+		rows, err = s.DB.Query(`SELECT ` + taskColumns + ` FROM tasks ORDER BY seq ASC, id ASC`)
+	case "today":
+		today := todayCairo()
+		rows, err = s.DB.Query(`SELECT `+taskColumns+` FROM tasks WHERE status IN ('open','deferred') AND due_at IS NOT NULL AND due_at <= ? ORDER BY CASE WHEN priority='flag' THEN 0 ELSE 1 END, due_at ASC, id ASC`, today)
+	case "done":
+		rows, err = s.DB.Query(`SELECT ` + taskColumns + ` FROM tasks WHERE status='done' ORDER BY completed_at DESC, id DESC`)
+	case "open":
+		rows, err = s.DB.Query(`SELECT ` + taskColumns + ` FROM tasks WHERE status='open' ORDER BY due_at ASC, id ASC`)
+	default:
+		return nil, fmt.Errorf("%w: invalid view", ErrBadRequest)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Task{}
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListCategories() ([]Category, error) {
+	rows, err := s.DB.Query(`SELECT id,name,color,sort_order,seq FROM categories ORDER BY sort_order ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Category{}
+	for rows.Next() {
+		var c Category
+		if err := rows.Scan(&c.ID, &c.Name, &c.Color, &c.SortOrder, &c.Seq); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
+	now := s.now()
+	nowStr := fmtTime(now)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return Task{}, err
+	}
+	defer tx.Rollback()
+	cur, err := getTaskTx(tx, id)
+	if err != nil {
+		return Task{}, err
+	}
+	if in.Title != nil {
+		if strings.TrimSpace(*in.Title) == "" {
+			return Task{}, fmt.Errorf("%w: title required", ErrBadRequest)
+		}
+		cur.Title = strings.TrimSpace(*in.Title)
+	}
+	if in.CategoryID != nil {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM categories WHERE id=?`, *in.CategoryID).Scan(&n); err != nil {
+			return Task{}, err
+		}
+		if n == 0 {
+			return Task{}, fmt.Errorf("%w: category not found", ErrBadRequest)
+		}
+		cur.CategoryID = in.CategoryID
+	}
+	if in.Notes != nil {
+		cur.Notes = *in.Notes
+	}
+	if in.Priority != nil {
+		if !validPriority(*in.Priority) {
+			return Task{}, fmt.Errorf("%w: invalid priority", ErrBadRequest)
+		}
+		cur.Priority = *in.Priority
+	}
+	if in.DueAt != nil {
+		if *in.DueAt == "" {
+			cur.DueAt = nil
+		} else {
+			v := *in.DueAt
+			cur.DueAt = &v
+		}
+	}
+	if in.DueTime != nil {
+		if *in.DueTime == "" {
+			cur.DueTime = nil
+		} else if !validateDueTime(*in.DueTime) {
+			return Task{}, fmt.Errorf("%w: invalid due_time", ErrBadRequest)
+		} else {
+			v := *in.DueTime
+			cur.DueTime = &v
+		}
+	}
+	if in.Recurrence != nil {
+		if !validRecurrence(*in.Recurrence) {
+			return Task{}, fmt.Errorf("%w: invalid recurrence", ErrBadRequest)
+		}
+		cur.Recurrence = *in.Recurrence
+	}
+	if in.DeferredUntil != nil {
+		if *in.DeferredUntil == "" {
+			cur.DeferredUntil = nil
+		} else {
+			v := *in.DeferredUntil
+			cur.DeferredUntil = &v
+		}
+	}
+	if in.RemindAt != nil {
+		if *in.RemindAt == "" {
+			cur.RemindAt = nil
+		} else {
+			v := *in.RemindAt
+			cur.RemindAt = &v
+		}
+	}
+	if in.ReminderEnabled != nil {
+		cur.ReminderEnabled = *in.ReminderEnabled
+	}
+	seq, err := nextSeq(tx)
+	if err != nil {
+		return Task{}, err
+	}
+	reminderInt := 0
+	if cur.ReminderEnabled {
+		reminderInt = 1
+	}
+	_, err = tx.Exec(`UPDATE tasks SET title=?,category_id=?,notes=?,priority=?,due_at=?,due_time=?,recurrence=?,deferred_until=?,remind_at=?,reminder_enabled=?,seq=?,updated_at=? WHERE id=?`,
+		cur.Title, cur.CategoryID, cur.Notes, cur.Priority, cur.DueAt, cur.DueTime, cur.Recurrence, cur.DeferredUntil, cur.RemindAt, reminderInt, seq, nowStr, id)
+	if err != nil {
+		return Task{}, err
+	}
+	t, err := getTaskTx(tx, id)
+	if err != nil {
+		return Task{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Task{}, err
+	}
+	s.notify(seq)
+	return t, nil
+}
+
+func nextInstanceDate(t Task, now time.Time) (string, bool) {
+	if t.Recurrence == "none" || t.SeriesStoppedAt != nil {
+		return "", false
+	}
+	baseStr := ""
+	if t.InstanceDate != nil && *t.InstanceDate != "" {
+		baseStr = *t.InstanceDate
+	} else if t.DueAt != nil && *t.DueAt != "" {
+		baseStr = *t.DueAt
+	} else {
+		baseStr = now.Format("2006-01-02")
+	}
+	base, err := time.ParseInLocation("2006-01-02", baseStr, Cairo)
+	if err != nil {
+		base = now
+	}
+	var next time.Time
+	switch t.Recurrence {
+	case "daily":
+		next = base.AddDate(0, 0, 1)
+	case "weekly":
+		next = base.AddDate(0, 0, 7)
+	case "monthly":
+		next = base.AddDate(0, 1, 0)
+	case "yearly":
+		next = base.AddDate(1, 0, 0)
+	default:
+		return "", false
+	}
+	nextStr := next.Format("2006-01-02")
+	if t.RecurrenceEndDate != nil && *t.RecurrenceEndDate != "" && nextStr > *t.RecurrenceEndDate {
+		return "", false
+	}
+	return nextStr, true
+}
+
+func (s *Store) spawnNext(tx *sql.Tx, cur Task, now time.Time, nowStr string) (int64, error) {
+	nextStr, ok := nextInstanceDate(cur, now)
+	if !ok {
+		return 0, nil
+	}
+	rootID := cur.ID
+	if cur.InstanceOfID != nil {
+		rootID = *cur.InstanceOfID
+	}
+	seq, err := nextSeq(tx)
+	if err != nil {
+		return 0, err
+	}
+	res, err := tx.Exec(`INSERT INTO tasks(title,category_id,status,notes,priority,due_at,due_time,recurrence,recurrence_anchor,recurrence_end_date,instance_of_id,instance_date,seq,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		cur.Title, cur.CategoryID, "open", cur.Notes, cur.Priority, nextStr, cur.DueTime, cur.Recurrence, cur.RecurrenceAnchor, cur.RecurrenceEndDate, rootID, nextStr, seq, nowStr, nowStr)
+	if err != nil {
+		return 0, err
+	}
+	newID, _ := res.LastInsertId()
+	if err := insertActivity(tx, newID, "created", "", seq, now); err != nil {
+		return 0, err
+	}
+	return seq, nil
+}
+
+func (s *Store) Transition(id int64, in TransitionInput) (Task, error) {
+	if in.Action == "abandon" && strings.TrimSpace(in.Reason) == "" {
+		return Task{}, fmt.Errorf("%w: reason required", ErrBadRequest)
+	}
+	if in.Action == "defer" && strings.TrimSpace(in.DeferredUntil) == "" {
+		return Task{}, fmt.Errorf("%w: deferred_until required", ErrBadRequest)
+	}
+	now := s.now()
+	nowStr := fmtTime(now)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return Task{}, err
+	}
+	defer tx.Rollback()
+	cur, err := getTaskTx(tx, id)
+	if err != nil {
+		return Task{}, err
+	}
+	if in.ClientOpID != "" {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM processed_ops WHERE client_op_id=?`, in.ClientOpID).Scan(&n); err != nil {
+			return Task{}, err
+		}
+		if n > 0 {
+			return cur, nil
+		}
+	}
+	already := false
+	switch in.Action {
+	case "complete":
+		if cur.Status == "done" {
+			already = true
+		} else if cur.Status != "open" && cur.Status != "deferred" {
+			return Task{}, fmt.Errorf("%w: cannot complete %s task", ErrConflict, cur.Status)
+		}
+	case "abandon":
+		if cur.Status == "abandoned" && cur.AbandonedReason != nil && *cur.AbandonedReason == strings.TrimSpace(in.Reason) {
+			already = true
+		} else if cur.Status != "open" && cur.Status != "deferred" {
+			return Task{}, fmt.Errorf("%w: cannot abandon %s task", ErrConflict, cur.Status)
+		}
+	case "defer":
+		if cur.Status != "open" && cur.Status != "deferred" {
+			return Task{}, fmt.Errorf("%w: cannot defer %s task", ErrConflict, cur.Status)
+		}
+	case "reopen":
+		if cur.Status == "open" {
+			already = true
+		} else if cur.Status != "done" && cur.Status != "abandoned" && cur.Status != "deferred" && cur.Status != "skipped" {
+			return Task{}, fmt.Errorf("%w: cannot reopen %s task", ErrConflict, cur.Status)
+		}
+	case "skip":
+		if cur.Status == "skipped" {
+			already = true
+		} else if cur.Status != "open" && cur.Status != "deferred" {
+			return Task{}, fmt.Errorf("%w: cannot skip %s task", ErrConflict, cur.Status)
+		}
+	default:
+		return Task{}, fmt.Errorf("%w: invalid action", ErrBadRequest)
+	}
+	if already {
+		if in.ClientOpID != "" {
+			if _, err := tx.Exec(`INSERT OR IGNORE INTO processed_ops(client_op_id,processed_at) VALUES(?,?)`, in.ClientOpID, nowStr); err != nil {
+				return Task{}, err
+			}
+			if err := tx.Commit(); err != nil {
+				return Task{}, err
+			}
+		}
+		return cur, nil
+	}
+	seq, err := nextSeq(tx)
+	if err != nil {
+		return Task{}, err
+	}
+	var event string
+	switch in.Action {
+	case "complete":
+		event = "completed"
+		cur.Status = "done"
+		cur.CompletedAt = &nowStr
+		cur.DeferredUntil = nil
+		_, err = tx.Exec(`UPDATE tasks SET status='done',completed_at=?,deferred_until=NULL,seq=?,updated_at=? WHERE id=?`, nowStr, seq, nowStr, id)
+	case "abandon":
+		event = "abandoned"
+		reason := strings.TrimSpace(in.Reason)
+		cur.Status = "abandoned"
+		cur.AbandonedAt = &nowStr
+		cur.AbandonedReason = &reason
+		cur.DeferredUntil = nil
+		_, err = tx.Exec(`UPDATE tasks SET status='abandoned',abandoned_at=?,abandoned_reason=?,deferred_until=NULL,seq=?,updated_at=? WHERE id=?`, nowStr, reason, seq, nowStr, id)
+	case "defer":
+		event = "deferred"
+		v := strings.TrimSpace(in.DeferredUntil)
+		cur.Status = "deferred"
+		cur.DeferredUntil = &v
+		_, err = tx.Exec(`UPDATE tasks SET status='deferred',deferred_until=?,seq=?,updated_at=? WHERE id=?`, v, seq, nowStr, id)
+	case "reopen":
+		event = "reopened"
+		cur.Status = "open"
+		cur.CompletedAt = nil
+		cur.AbandonedAt = nil
+		cur.AbandonedReason = nil
+		cur.DeferredUntil = nil
+		_, err = tx.Exec(`UPDATE tasks SET status='open',completed_at=NULL,abandoned_at=NULL,abandoned_reason=NULL,deferred_until=NULL,seq=?,updated_at=? WHERE id=?`, seq, nowStr, id)
+	case "skip":
+		event = "skipped"
+		cur.Status = "skipped"
+		cur.DeferredUntil = nil
+		_, err = tx.Exec(`UPDATE tasks SET status='skipped',deferred_until=NULL,seq=?,updated_at=? WHERE id=?`, seq, nowStr, id)
+	}
+	if err != nil {
+		return Task{}, err
+	}
+	note := ""
+	if in.Action == "abandon" {
+		note = strings.TrimSpace(in.Reason)
+	}
+	if err := insertActivity(tx, id, event, note, seq, now); err != nil {
+		return Task{}, err
+	}
+	lastSeq := seq
+	if in.Action == "complete" || in.Action == "skip" {
+		spawnSeq, err := s.spawnNext(tx, cur, now, nowStr)
+		if err != nil {
+			return Task{}, err
+		}
+		lastSeq = maxSeq(lastSeq, spawnSeq)
+	}
+	if in.ClientOpID != "" {
+		if _, err := tx.Exec(`INSERT INTO processed_ops(client_op_id,processed_at) VALUES(?,?)`, in.ClientOpID, nowStr); err != nil {
+			return Task{}, err
+		}
+	}
+	t, err := getTaskTx(tx, id)
+	if err != nil {
+		return Task{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Task{}, err
+	}
+	s.notify(lastSeq)
+	return t, nil
+}
+
+func (s *Store) Changes(since int64) (ChangesResult, error) {
+	if since < 0 {
+		since = 0
+	}
+	res := ChangesResult{Since: since, Tasks: []Task{}, Activity: []Activity{}, Categories: []Category{}}
+	var maxSeqVal int64
+	if err := s.DB.QueryRow(`SELECT COALESCE(MAX(value),0) FROM meta WHERE key='change_seq'`).Scan(&maxSeqVal); err != nil {
+		return res, err
+	}
+	res.Seq = maxSeqVal
+	rows, err := s.DB.Query(`SELECT `+taskColumns+` FROM tasks WHERE seq > ? ORDER BY seq ASC, id ASC`, since)
+	if err != nil {
+		return res, err
+	}
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			rows.Close()
+			return res, err
+		}
+		res.Tasks = append(res.Tasks, t)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return res, err
+	}
+	arows, err := s.DB.Query(`SELECT id,task_id,event,note,seq,created_at FROM activity_log WHERE seq > ? ORDER BY seq ASC, id ASC`, since)
+	if err != nil {
+		return res, err
+	}
+	defer arows.Close()
+	for arows.Next() {
+		var a Activity
+		if err := arows.Scan(&a.ID, &a.TaskID, &a.Event, &a.Note, &a.Seq, &a.CreatedAt); err != nil {
+			return res, err
+		}
+		res.Activity = append(res.Activity, a)
+	}
+	if err := arows.Err(); err != nil {
+		return res, err
+	}
+	crows, err := s.DB.Query(`SELECT id,name,color,sort_order,seq FROM categories WHERE seq > ? ORDER BY seq ASC, id ASC`, since)
+	if err != nil {
+		return res, err
+	}
+	defer crows.Close()
+	for crows.Next() {
+		var c Category
+		if err := crows.Scan(&c.ID, &c.Name, &c.Color, &c.SortOrder, &c.Seq); err != nil {
+			return res, err
+		}
+		res.Categories = append(res.Categories, c)
+	}
+	return res, crows.Err()
+}
+
+func (s *Store) CurrentSeq() (int64, error) {
+	var v int64
+	err := s.DB.QueryRow(`SELECT COALESCE(MAX(value),0) FROM meta WHERE key='change_seq'`).Scan(&v)
+	return v, err
+}
+
+func (s *Store) CreateSession(tokenHash string, expires time.Time) error {
+	nowStr := fmtTime(s.now())
+	_, err := s.DB.Exec(`INSERT INTO sessions(token_hash,created_at,expires_at) VALUES(?,?,?)`, tokenHash, nowStr, fmtTime(expires.UTC()))
+	return err
+}
+
+func (s *Store) ValidSession(tokenHash string) bool {
+	var n int
+	nowStr := fmtTime(s.now().UTC())
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM sessions WHERE token_hash=? AND expires_at > ?`, tokenHash, nowStr).Scan(&n)
+	return err == nil && n > 0
+}
+
+func (s *Store) DeleteSession(tokenHash string) error {
+	_, err := s.DB.Exec(`DELETE FROM sessions WHERE token_hash=?`, tokenHash)
+	return err
+}
