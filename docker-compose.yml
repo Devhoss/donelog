@@ -1,0 +1,23 @@
+services:
+  donelog:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    image: donelog:latest
+    container_name: donelog
+    restart: unless-stopped
+    ports:
+      - "2022:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      - DONELOG_PASSWORD=${DONELOG_PASSWORD:?set in .env}
+      - DONELOG_DB=/data/donelog.db
+      - ADDR=:8080
+      - TZ=Africa/Cairo
+    healthcheck:
+      test: ["CMD", "/donelog", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

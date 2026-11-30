@@ -11,6 +11,19 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		port := os.Getenv("ADDR")
+		if port == "" {
+			port = ":8080"
+		}
+		if port[0] == ':' {
+			port = "127.0.0.1" + port
+		}
+		if resp, err := http.Get("http://" + port + "/api/healthz"); err == nil && resp.StatusCode == http.StatusOK {
+			os.Exit(0)
+		}
+		os.Exit(1)
+	}
 	password := os.Getenv("DONELOG_PASSWORD")
 	if password == "" {
 		log.Fatal("DONELOG_PASSWORD required")
