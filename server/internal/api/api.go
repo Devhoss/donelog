@@ -299,7 +299,12 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) authState(w http.ResponseWriter, r *http.Request) {
-	user, ok := userFromRequest(r)
+	token := sessionToken(r)
+	var user store.User
+	ok := false
+	if token != "" {
+		user, ok = a.Store.SessionUser(hashToken(token))
+	}
 	if !ok {
 		writeJSON(w, http.StatusOK, map[string]any{"authed": false, "user": nil})
 		return
