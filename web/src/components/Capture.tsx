@@ -131,7 +131,7 @@ export function Capture({ categories, initialText = '' }: { categories: Category
           />
         </div>
         <button className="btn primary" onClick={() => void submit()} disabled={busy || !parsed.title}>
-          Log it <span className="kbd">↵</span>
+          Log it
         </button>
       </div>
       <div className="cap-toggles">
