@@ -138,7 +138,7 @@ export function Capture({ categories, initialText = '' }: { categories: Category
         <button
           type="button"
           className="tog flag"
-          aria-pressed={flagOn}
+          aria-pressed={effFlag}
           title="Flag as urgent (!)"
           onClick={() => setFlagOn((v) => !v)}
         >
@@ -147,7 +147,7 @@ export function Capture({ categories, initialText = '' }: { categories: Category
         <button
           type="button"
           className="tog bell"
-          aria-pressed={bellOn}
+          aria-pressed={effRemind}
           title="Remind me (remind)"
           onClick={() => setBellOn((v) => !v)}
         >
