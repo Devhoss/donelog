@@ -32,6 +32,9 @@ func Open(path string) (*sql.DB, error) {
 }
 
 func migrate(sdb *sql.DB) error {
+	if _, err := sdb.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations(name TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT '')`); err != nil {
+		return err
+	}
 	entries, err := fs.ReadDir(migrations, "migrations")
 	if err != nil {
 		return err
@@ -44,12 +47,22 @@ func migrate(sdb *sql.DB) error {
 	}
 	sort.Strings(names)
 	for _, name := range names {
+		var n int
+		if err := sdb.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name=?`, name).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			continue
+		}
 		content, err := migrations.ReadFile("migrations/" + name)
 		if err != nil {
 			return err
 		}
 		if _, err := sdb.Exec(string(content)); err != nil {
 			return fmt.Errorf("migration %s: %w", name, err)
+		}
+		if _, err := sdb.Exec(`INSERT OR IGNORE INTO schema_migrations(name, applied_at) VALUES(?, datetime('now'))`, name); err != nil {
+			return err
 		}
 	}
 	return seedCategories(sdb)

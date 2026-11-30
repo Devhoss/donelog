@@ -62,7 +62,10 @@ type Category struct {
 	Name      string `json:"name"`
 	Color     string `json:"color"`
 	SortOrder int    `json:"sort_order"`
+	Archived  bool   `json:"archived"`
 	Seq       int64  `json:"seq"`
+	CreatedAt string `json:"created_at,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
 type Activity struct {
@@ -94,16 +97,18 @@ type CreateInput struct {
 }
 
 type UpdateInput struct {
-	Title           *string
-	CategoryID      *int64
-	Notes           *string
-	Priority        *string
-	DueAt           *string
-	DueTime         *string
-	Recurrence      *string
-	DeferredUntil   *string
-	RemindAt        *string
-	ReminderEnabled *bool
+	Title             *string
+	CategoryID        *int64
+	Notes             *string
+	Priority          *string
+	DueAt             *string
+	DueTime           *string
+	Recurrence        *string
+	RecurrenceAnchor  *string
+	RecurrenceEndDate *string
+	DeferredUntil     *string
+	RemindAt          *string
+	ReminderEnabled   *bool
 }
 
 type TransitionInput struct {
@@ -369,7 +374,7 @@ func (s *Store) ListTasks(view string) ([]Task, error) {
 }
 
 func (s *Store) ListCategories() ([]Category, error) {
-	rows, err := s.DB.Query(`SELECT id,name,color,sort_order,seq FROM categories ORDER BY sort_order ASC, id ASC`)
+	rows, err := s.DB.Query(`SELECT id,name,color,sort_order,archived,seq,created_at,updated_at FROM categories ORDER BY sort_order ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -377,13 +382,17 @@ func (s *Store) ListCategories() ([]Category, error) {
 	out := []Category{}
 	for rows.Next() {
 		var c Category
-		if err := rows.Scan(&c.ID, &c.Name, &c.Color, &c.SortOrder, &c.Seq); err != nil {
+		var archived int
+		if err := rows.Scan(&c.ID, &c.Name, &c.Color, &c.SortOrder, &archived, &c.Seq, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return nil, err
 		}
+		c.Archived = archived == 1
 		out = append(out, c)
 	}
 	return out, rows.Err()
 }
+
+func validAnchor(a string) bool { return a == "" || a == "fixed" || a == "completion" }
 
 func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
 	now := s.now()
@@ -446,6 +455,24 @@ func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
 		}
 		cur.Recurrence = *in.Recurrence
 	}
+	if in.RecurrenceAnchor != nil {
+		if *in.RecurrenceAnchor == "" {
+			cur.RecurrenceAnchor = nil
+		} else if !validAnchor(*in.RecurrenceAnchor) {
+			return Task{}, fmt.Errorf("%w: invalid recurrence_anchor", ErrBadRequest)
+		} else {
+			v := *in.RecurrenceAnchor
+			cur.RecurrenceAnchor = &v
+		}
+	}
+	if in.RecurrenceEndDate != nil {
+		if *in.RecurrenceEndDate == "" {
+			cur.RecurrenceEndDate = nil
+		} else {
+			v := *in.RecurrenceEndDate
+			cur.RecurrenceEndDate = &v
+		}
+	}
 	if in.DeferredUntil != nil {
 		if *in.DeferredUntil == "" {
 			cur.DeferredUntil = nil
@@ -473,8 +500,8 @@ func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
 	if cur.ReminderEnabled {
 		reminderInt = 1
 	}
-	_, err = tx.Exec(`UPDATE tasks SET title=?,category_id=?,notes=?,priority=?,due_at=?,due_time=?,recurrence=?,deferred_until=?,remind_at=?,reminder_enabled=?,seq=?,updated_at=? WHERE id=?`,
-		cur.Title, cur.CategoryID, cur.Notes, cur.Priority, cur.DueAt, cur.DueTime, cur.Recurrence, cur.DeferredUntil, cur.RemindAt, reminderInt, seq, nowStr, id)
+	_, err = tx.Exec(`UPDATE tasks SET title=?,category_id=?,notes=?,priority=?,due_at=?,due_time=?,recurrence=?,recurrence_anchor=?,recurrence_end_date=?,deferred_until=?,remind_at=?,reminder_enabled=?,seq=?,updated_at=? WHERE id=?`,
+		cur.Title, cur.CategoryID, cur.Notes, cur.Priority, cur.DueAt, cur.DueTime, cur.Recurrence, cur.RecurrenceAnchor, cur.RecurrenceEndDate, cur.DeferredUntil, cur.RemindAt, reminderInt, seq, nowStr, id)
 	if err != nil {
 		return Task{}, err
 	}
@@ -493,17 +520,23 @@ func nextInstanceDate(t Task, now time.Time) (string, bool) {
 	if t.Recurrence == "none" || t.SeriesStoppedAt != nil {
 		return "", false
 	}
-	baseStr := ""
-	if t.InstanceDate != nil && *t.InstanceDate != "" {
-		baseStr = *t.InstanceDate
-	} else if t.DueAt != nil && *t.DueAt != "" {
-		baseStr = *t.DueAt
+	var base time.Time
+	if t.RecurrenceAnchor != nil && *t.RecurrenceAnchor == "completion" {
+		base = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, Cairo)
 	} else {
-		baseStr = now.Format("2006-01-02")
-	}
-	base, err := time.ParseInLocation("2006-01-02", baseStr, Cairo)
-	if err != nil {
-		base = now
+		baseStr := ""
+		if t.InstanceDate != nil && *t.InstanceDate != "" {
+			baseStr = *t.InstanceDate
+		} else if t.DueAt != nil && *t.DueAt != "" {
+			baseStr = *t.DueAt
+		} else {
+			baseStr = now.Format("2006-01-02")
+		}
+		var err error
+		base, err = time.ParseInLocation("2006-01-02", baseStr, Cairo)
+		if err != nil {
+			base = now
+		}
 	}
 	var next time.Time
 	switch t.Recurrence {
@@ -526,13 +559,25 @@ func nextInstanceDate(t Task, now time.Time) (string, bool) {
 }
 
 func (s *Store) spawnNext(tx *sql.Tx, cur Task, now time.Time, nowStr string) (int64, error) {
-	nextStr, ok := nextInstanceDate(cur, now)
-	if !ok {
-		return 0, nil
-	}
 	rootID := cur.ID
 	if cur.InstanceOfID != nil {
 		rootID = *cur.InstanceOfID
+	}
+	if rootID != cur.ID {
+		var rootStopped sql.NullString
+		if err := tx.QueryRow(`SELECT series_stopped_at FROM tasks WHERE id=?`, rootID).Scan(&rootStopped); err != nil {
+			if err == sql.ErrNoRows {
+				return 0, nil
+			}
+			return 0, err
+		}
+		if rootStopped.Valid {
+			cur.SeriesStoppedAt = &rootStopped.String
+		}
+	}
+	nextStr, ok := nextInstanceDate(cur, now)
+	if !ok {
+		return 0, nil
 	}
 	seq, err := nextSeq(tx)
 	if err != nil {
@@ -736,16 +781,18 @@ func (s *Store) Changes(since int64) (ChangesResult, error) {
 	if err := arows.Err(); err != nil {
 		return res, err
 	}
-	crows, err := s.DB.Query(`SELECT id,name,color,sort_order,seq FROM categories WHERE seq > ? ORDER BY seq ASC, id ASC`, since)
+	crows, err := s.DB.Query(`SELECT id,name,color,sort_order,archived,seq,created_at,updated_at FROM categories WHERE seq > ? ORDER BY seq ASC, id ASC`, since)
 	if err != nil {
 		return res, err
 	}
 	defer crows.Close()
 	for crows.Next() {
 		var c Category
-		if err := crows.Scan(&c.ID, &c.Name, &c.Color, &c.SortOrder, &c.Seq); err != nil {
+		var archived int
+		if err := crows.Scan(&c.ID, &c.Name, &c.Color, &c.SortOrder, &archived, &c.Seq, &c.CreatedAt, &c.UpdatedAt); err != nil {
 			return res, err
 		}
+		c.Archived = archived == 1
 		res.Categories = append(res.Categories, c)
 	}
 	return res, crows.Err()

@@ -1,0 +1,230 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+var Sleep func(time.Duration) = time.Sleep
+
+func sendWithRetry(sender Sender, token, chatID, text string) error {
+	var last error
+	delays := []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond}
+	for i := 0; i < 3; i++ {
+		err := sender.SendMessage(token, chatID, text)
+		if err == nil {
+			return nil
+		}
+		last = err
+		if Is4xx(err) {
+			return err
+		}
+		if !IsRetryable(err) && !strings.Contains(err.Error(), "telegram") {
+			return err
+		}
+		var te *TelegramError
+		if errors.As(err, &te) && te.StatusCode < 500 {
+			return err
+		}
+		if i < len(delays) {
+			Sleep(delays[i])
+		}
+	}
+	return last
+}
+
+func (s *Store) isSent(dedupeKey string) bool {
+	var n int
+	err := s.DB.QueryRow(`SELECT COUNT(*) FROM sent_reminders WHERE dedupe_key=?`, dedupeKey).Scan(&n)
+	return err == nil && n > 0
+}
+
+func (s *Store) recordSent(dedupeKey string, at time.Time) error {
+	_, err := s.DB.Exec(`INSERT OR IGNORE INTO sent_reminders(dedupe_key,sent_at) VALUES(?,?)`, dedupeKey, fmtTime(at.UTC()))
+	return err
+}
+
+func truncateToSecond(t time.Time) time.Time {
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, t.Location())
+}
+
+func (s *Store) RunDueReminders(sender Sender, now time.Time) (int, error) {
+	st, err := s.GetSettings()
+	if err != nil {
+		return 0, err
+	}
+	if !st.TgConnected || st.TgToken == nil || *st.TgToken == "" || st.TgChat == "" {
+		return 0, nil
+	}
+	nowStr := truncateToSecond(now.UTC()).Format(time.RFC3339)
+	rows, err := s.DB.Query(`SELECT id,title,due_at,due_time,remind_at,category_id FROM tasks WHERE reminder_enabled=1 AND remind_at IS NOT NULL AND remind_at <= ? AND status IN ('open','deferred') ORDER BY remind_at ASC`, nowStr)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var due []struct {
+		id     int64
+		title  string
+		dueAt  sql.NullString
+		dueTm  sql.NullString
+		remind sql.NullString
+		cat    sql.NullInt64
+	}
+	for rows.Next() {
+		var d struct {
+			id     int64
+			title  string
+			dueAt  sql.NullString
+			dueTm  sql.NullString
+			remind sql.NullString
+			cat    sql.NullInt64
+		}
+		if err := rows.Scan(&d.id, &d.title, &d.dueAt, &d.dueTm, &d.remind, &d.cat); err != nil {
+			return 0, err
+		}
+		due = append(due, d)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	sent := 0
+	for _, d := range due {
+		remindStr := d.remind.String
+		key := fmt.Sprintf("task:%d:%s", d.id, remindStr)
+		if s.isSent(key) {
+			continue
+		}
+		catName := ""
+		if d.cat.Valid {
+			if name, _, err := s.CategoryNameColor(&d.cat.Int64); err == nil {
+				catName = name
+			}
+		}
+		text := "DoneLog · Reminder\n\n" + d.title
+		if catName != "" {
+			text += " · " + catName
+		}
+		if d.dueAt.Valid && d.dueAt.String != "" {
+			text += "\nDue: " + d.dueAt.String
+			if d.dueTm.Valid && d.dueTm.String != "" {
+				text += " " + d.dueTm.String
+			}
+		}
+		if err := sendWithRetry(sender, *st.TgToken, st.TgChat, text); err != nil {
+			if Is4xx(err) {
+				_ = s.recordSent(key, now)
+			}
+			continue
+		}
+		if err := s.recordSent(key, now); err != nil {
+			return sent, err
+		}
+		sent++
+	}
+	return sent, nil
+}
+
+func (s *Store) RunDigest(sender Sender, now time.Time) (bool, error) {
+	st, err := s.GetSettings()
+	if err != nil {
+		return false, err
+	}
+	if !st.DigestOn || !st.TgConnected || st.TgToken == nil || *st.TgToken == "" || st.TgChat == "" {
+		return false, nil
+	}
+	nowCairo := now.In(Cairo)
+	hhmm := st.DigestTime
+	if !validDigestTime(hhmm) {
+		return false, nil
+	}
+	var hh int
+	var mm int
+	fmt.Sscanf(hhmm, "%d:%d", &hh, &mm)
+	digestAt := time.Date(nowCairo.Year(), nowCairo.Month(), nowCairo.Day(), hh, mm, 0, 0, Cairo)
+	if nowCairo.Before(digestAt) {
+		return false, nil
+	}
+	todayStr := nowCairo.Format("2006-01-02")
+	key := "digest:" + todayStr
+	if s.isSent(key) {
+		return false, nil
+	}
+	dueToday, err := s.digestList(`due_at = ? AND status IN ('open','deferred') ORDER BY due_at ASC`, todayStr)
+	if err != nil {
+		return false, err
+	}
+	overdue, err := s.digestList(`due_at < ? AND due_at IS NOT NULL AND status IN ('open','deferred') ORDER BY due_at ASC`, todayStr)
+	if err != nil {
+		return false, err
+	}
+	flagged, err := s.digestList(`priority='flag' AND status IN ('open','deferred') AND due_at IS NOT NULL AND due_at <= ? ORDER BY due_at ASC`, todayStr)
+	if err != nil {
+		return false, err
+	}
+	var b strings.Builder
+	b.WriteString("DoneLog · " + nowCairo.Format("Mon 2 Jan") + "\n")
+	b.WriteString("\nDUE TODAY (" + fmt.Sprint(len(dueToday)) + ")\n")
+	for _, t := range dueToday {
+		b.WriteString(t + "\n")
+	}
+	b.WriteString("\nOVERDUE (" + fmt.Sprint(len(overdue)) + ")\n")
+	for _, t := range overdue {
+		b.WriteString(t + "\n")
+	}
+	b.WriteString("\nFLAGGED (" + fmt.Sprint(len(flagged)) + ")\n")
+	for _, t := range flagged {
+		b.WriteString(t + "\n")
+	}
+	text := strings.TrimRight(b.String(), "\n")
+	if err := sendWithRetry(sender, *st.TgToken, st.TgChat, text); err != nil {
+		if Is4xx(err) {
+			_ = s.recordSent(key, now)
+		}
+		return false, nil
+	}
+	if err := s.recordSent(key, now); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) digestList(where string, arg any) ([]string, error) {
+	rows, err := s.DB.Query(`SELECT title,category_id,due_time FROM tasks WHERE `+where, arg)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var title string
+		var catID sql.NullInt64
+		var tm sql.NullString
+		if err := rows.Scan(&title, &catID, &tm); err != nil {
+			return nil, err
+		}
+		line := "• " + title
+		if catID.Valid {
+			if name, _, err := s.CategoryNameColor(&catID.Int64); err == nil && name != "" {
+				line += " · " + name
+			}
+		}
+		if tm.Valid && tm.String != "" {
+			line += " · " + tm.String
+		}
+		out = append(out, line)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SchedulerTick(sender Sender, now time.Time) error {
+	if _, err := s.RunDueReminders(sender, now); err != nil {
+		return err
+	}
+	if _, err := s.RunDigest(sender, now); err != nil {
+		return err
+	}
+	return nil
+}

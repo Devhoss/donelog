@@ -4,6 +4,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"donelog/internal/api"
 	"donelog/internal/db"
@@ -45,6 +46,16 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	tg := store.NewTelegramClient()
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
+			if err := st.SchedulerTick(tg, time.Now()); err != nil {
+				log.Printf("scheduler tick: %v", err)
+			}
+		}
+	}()
 	addr := os.Getenv("ADDR")
 	if addr == "" {
 		addr = ":8080"

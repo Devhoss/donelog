@@ -26,6 +26,7 @@ type API struct {
 	salt         []byte
 	mu           sync.Mutex
 	subs         map[chan int64]struct{}
+	TG           *store.TelegramClient
 }
 
 func New(st *store.Store, password string) (*API, error) {
@@ -34,7 +35,7 @@ func New(st *store.Store, password string) (*API, error) {
 		return nil, err
 	}
 	hash := argon2.IDKey([]byte(password), salt, 1, 64*1024, 4, 32)
-	a := &API{Store: st, passwordHash: hash, salt: salt, subs: make(map[chan int64]struct{})}
+	a := &API{Store: st, passwordHash: hash, salt: salt, subs: make(map[chan int64]struct{}), TG: store.NewTelegramClient()}
 	st.OnWrite = a.broadcast
 	return a, nil
 }
@@ -74,7 +75,20 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/defer", a.requireAuth(a.transition("defer")))
 	mux.HandleFunc("POST /api/tasks/{id}/reopen", a.requireAuth(a.transition("reopen")))
 	mux.HandleFunc("POST /api/tasks/{id}/skip", a.requireAuth(a.transition("skip")))
+	mux.HandleFunc("POST /api/tasks/{id}/stop-series", a.requireAuth(a.stopSeries))
+	mux.HandleFunc("POST /api/tasks/{id}/resume-series", a.requireAuth(a.resumeSeries))
 	mux.HandleFunc("GET /api/categories", a.requireAuth(a.listCategories))
+	mux.HandleFunc("POST /api/categories", a.requireAuth(a.createCategory))
+	mux.HandleFunc("PATCH /api/categories/{id}", a.requireAuth(a.updateCategory))
+	mux.HandleFunc("POST /api/categories/{id}/archive", a.requireAuth(a.archiveCategory))
+	mux.HandleFunc("POST /api/categories/{id}/restore", a.requireAuth(a.restoreCategory))
+	mux.HandleFunc("GET /api/settings", a.requireAuth(a.getSettings))
+	mux.HandleFunc("PUT /api/settings", a.requireAuth(a.putSettings))
+	mux.HandleFunc("POST /api/settings/telegram/connect", a.requireAuth(a.telegramConnect))
+	mux.HandleFunc("POST /api/settings/telegram/disconnect", a.requireAuth(a.telegramDisconnect))
+	mux.HandleFunc("GET /api/review", a.requireAuth(a.review))
+	mux.HandleFunc("GET /api/export.json", a.requireAuth(a.exportJSON))
+	mux.HandleFunc("GET /api/export/markdown", a.requireAuth(a.exportMarkdown))
 	mux.HandleFunc("GET /api/changes", a.requireAuth(a.changes))
 	mux.HandleFunc("GET /changes", a.requireAuth(a.changes))
 	mux.HandleFunc("GET /api/events", a.requireAuth(a.events))
@@ -236,16 +250,18 @@ func (a *API) getTask(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateReq struct {
-	Title           *string `json:"title"`
-	CategoryID      *int64  `json:"category_id"`
-	Notes           *string `json:"notes"`
-	Priority        *string `json:"priority"`
-	DueAt           *string `json:"due_at"`
-	DueTime         *string `json:"due_time"`
-	Recurrence      *string `json:"recurrence"`
-	DeferredUntil   *string `json:"deferred_until"`
-	RemindAt        *string `json:"remind_at"`
-	ReminderEnabled *bool   `json:"reminder_enabled"`
+	Title             *string `json:"title"`
+	CategoryID        *int64  `json:"category_id"`
+	Notes             *string `json:"notes"`
+	Priority          *string `json:"priority"`
+	DueAt             *string `json:"due_at"`
+	DueTime           *string `json:"due_time"`
+	Recurrence        *string `json:"recurrence"`
+	RecurrenceAnchor  *string `json:"recurrence_anchor"`
+	RecurrenceEndDate *string `json:"recurrence_end_date"`
+	DeferredUntil     *string `json:"deferred_until"`
+	RemindAt          *string `json:"remind_at"`
+	ReminderEnabled   *bool   `json:"reminder_enabled"`
 }
 
 func (a *API) updateTask(w http.ResponseWriter, r *http.Request) {
@@ -261,7 +277,8 @@ func (a *API) updateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := a.Store.UpdateTask(id, store.UpdateInput{
 		Title: body.Title, CategoryID: body.CategoryID, Notes: body.Notes, Priority: body.Priority,
-		DueAt: body.DueAt, DueTime: body.DueTime, Recurrence: body.Recurrence, DeferredUntil: body.DeferredUntil,
+		DueAt: body.DueAt, DueTime: body.DueTime, Recurrence: body.Recurrence, RecurrenceAnchor: body.RecurrenceAnchor,
+		RecurrenceEndDate: body.RecurrenceEndDate, DeferredUntil: body.DeferredUntil,
 		RemindAt: body.RemindAt, ReminderEnabled: body.ReminderEnabled,
 	})
 	if err != nil {

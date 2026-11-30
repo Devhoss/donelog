@@ -1,0 +1,239 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+var (
+	validThemes  = map[string]bool{"near-black": true, "charcoal": true, "paper": true}
+	validAccents = map[string]bool{"white": true, "blue": true, "green": true, "pink": true, "orange": true, "purple": true, "cyan": true, "yellow": true, "indigo": true}
+)
+
+type Settings struct {
+	ID                int64   `json:"-"`
+	Theme             string  `json:"theme"`
+	Accent            string  `json:"accent"`
+	DigestOn          bool    `json:"digest_on"`
+	DigestTime        string  `json:"digest_time"`
+	RemindDefault     bool    `json:"remind_default"`
+	WeekStart         int     `json:"week_start"`
+	DefaultCategoryID *int64  `json:"default_category_id"`
+	TgBot             string  `json:"tg_bot"`
+	TgChat            string  `json:"tg_chat"`
+	TgConnected       bool    `json:"tg_connected"`
+	TgToken           *string `json:"-"`
+	Seq               int64   `json:"seq"`
+	UpdatedAt         string  `json:"updated_at,omitempty"`
+}
+
+type PublicSettings struct {
+	Theme             string `json:"theme"`
+	Accent            string `json:"accent"`
+	DigestOn          bool   `json:"digest_on"`
+	DigestTime        string `json:"digest_time"`
+	RemindDefault     bool   `json:"remind_default"`
+	WeekStart         int    `json:"week_start"`
+	DefaultCategoryID *int64 `json:"default_category_id"`
+	TgBot             string `json:"tg_bot"`
+	TgChat            string `json:"tg_chat"`
+	TgConnected       bool   `json:"tg_connected"`
+	Seq               int64  `json:"seq"`
+}
+
+func (s Settings) Public() PublicSettings {
+	return PublicSettings{
+		Theme: s.Theme, Accent: s.Accent, DigestOn: s.DigestOn, DigestTime: s.DigestTime,
+		RemindDefault: s.RemindDefault, WeekStart: s.WeekStart, DefaultCategoryID: s.DefaultCategoryID,
+		TgBot: s.TgBot, TgChat: s.TgChat, TgConnected: s.TgConnected, Seq: s.Seq,
+	}
+}
+
+type SettingsPatch struct {
+	Theme             *string
+	Accent            *string
+	DigestOn          *bool
+	DigestTime        *string
+	RemindDefault     *bool
+	WeekStart         *int
+	DefaultCatSet     bool
+	DefaultCategoryID *int64
+}
+
+func parseWeekStart(raw json.RawMessage) (int, error) {
+	if len(raw) == 0 {
+		return 0, fmt.Errorf("empty")
+	}
+	var n int
+	if err := json.Unmarshal(raw, &n); err == nil {
+		if n < 0 || n > 6 {
+			return 0, fmt.Errorf("%w: invalid week_start", ErrBadRequest)
+		}
+		return n, nil
+	}
+	var st string
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return 0, fmt.Errorf("%w: invalid week_start", ErrBadRequest)
+	}
+	switch strings.ToLower(strings.TrimSpace(st)) {
+	case "sunday":
+		return 0, nil
+	case "monday":
+		return 1, nil
+	case "tuesday":
+		return 2, nil
+	case "wednesday":
+		return 3, nil
+	case "thursday":
+		return 4, nil
+	case "friday":
+		return 5, nil
+	case "saturday":
+		return 6, nil
+	}
+	return 0, fmt.Errorf("%w: invalid week_start", ErrBadRequest)
+}
+
+func ParseWeekStartField(raw json.RawMessage) (int, error) { return parseWeekStart(raw) }
+
+func validDigestTime(v string) bool {
+	if len(v) != 5 || v[2] != ':' {
+		return false
+	}
+	_, err := time.Parse("15:04", v)
+	return err == nil
+}
+
+func scanSettings(row interface{ Scan(dest ...any) error }) (Settings, error) {
+	var st Settings
+	var digestOn, remindDefault, tgConnected int
+	var defCat sql.NullInt64
+	var token sql.NullString
+	var updated sql.NullString
+	err := row.Scan(&st.ID, &st.Theme, &st.Accent, &digestOn, &st.DigestTime, &remindDefault, &st.WeekStart, &defCat, &st.TgBot, &st.TgChat, &tgConnected, &token, &st.Seq, &updated)
+	if err != nil {
+		return st, err
+	}
+	st.DigestOn = digestOn == 1
+	st.RemindDefault = remindDefault == 1
+	st.TgConnected = tgConnected == 1
+	st.DefaultCategoryID = nullIntPtr(defCat)
+	if token.Valid {
+		v := token.String
+		st.TgToken = &v
+	}
+	if updated.Valid {
+		st.UpdatedAt = updated.String
+	}
+	return st, nil
+}
+
+const settingsColumns = `id,theme,accent,digest_on,digest_time,remind_default,week_start,default_category_id,tg_bot,tg_chat,tg_connected,tg_token,seq,updated_at`
+
+func (s *Store) GetSettings() (Settings, error) {
+	row := s.DB.QueryRow(`SELECT ` + settingsColumns + ` FROM settings WHERE id=1`)
+	st, err := scanSettings(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Settings{Theme: "near-black", Accent: "white", DigestOn: true, DigestTime: "08:30", RemindDefault: true, WeekStart: 6, TgBot: "", TgChat: ""}, nil
+	}
+	return st, err
+}
+
+func (s *Store) UpdateSettings(p SettingsPatch) (PublicSettings, error) {
+	if p.Theme != nil && !validThemes[*p.Theme] {
+		return PublicSettings{}, fmt.Errorf("%w: invalid theme", ErrBadRequest)
+	}
+	if p.Accent != nil && !validAccents[*p.Accent] {
+		return PublicSettings{}, fmt.Errorf("%w: invalid accent", ErrBadRequest)
+	}
+	if p.DigestTime != nil && !validDigestTime(*p.DigestTime) {
+		return PublicSettings{}, fmt.Errorf("%w: invalid digest_time", ErrBadRequest)
+	}
+	if p.WeekStart != nil && (*p.WeekStart < 0 || *p.WeekStart > 6) {
+		return PublicSettings{}, fmt.Errorf("%w: invalid week_start", ErrBadRequest)
+	}
+	now := s.now()
+	nowStr := fmtTime(now)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return PublicSettings{}, err
+	}
+	defer tx.Rollback()
+	row := tx.QueryRow(`SELECT ` + settingsColumns + ` FROM settings WHERE id=1`)
+	cur, err := scanSettings(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			if _, err := tx.Exec(`INSERT INTO settings(id,theme,accent,digest_on,digest_time,remind_default,week_start,tg_bot,tg_chat,tg_connected,seq,updated_at) VALUES(1,'near-black','white',1,'08:30',1,6,'','',0,0,?)`, nowStr); err != nil {
+				return PublicSettings{}, err
+			}
+			row = tx.QueryRow(`SELECT ` + settingsColumns + ` FROM settings WHERE id=1`)
+			cur, err = scanSettings(row)
+			if err != nil {
+				return PublicSettings{}, err
+			}
+		} else {
+			return PublicSettings{}, err
+		}
+	}
+	if p.Theme != nil {
+		cur.Theme = *p.Theme
+	}
+	if p.Accent != nil {
+		cur.Accent = *p.Accent
+	}
+	if p.DigestOn != nil {
+		cur.DigestOn = *p.DigestOn
+	}
+	if p.DigestTime != nil {
+		cur.DigestTime = *p.DigestTime
+	}
+	if p.RemindDefault != nil {
+		cur.RemindDefault = *p.RemindDefault
+	}
+	if p.WeekStart != nil {
+		cur.WeekStart = *p.WeekStart
+	}
+	if p.DefaultCatSet {
+		if p.DefaultCategoryID != nil {
+			var n int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM categories WHERE id=?`, *p.DefaultCategoryID).Scan(&n); err != nil {
+				return PublicSettings{}, err
+			}
+			if n == 0 {
+				return PublicSettings{}, fmt.Errorf("%w: category not found", ErrBadRequest)
+			}
+		}
+		cur.DefaultCategoryID = p.DefaultCategoryID
+	}
+	seq, err := nextSeq(tx)
+	if err != nil {
+		return PublicSettings{}, err
+	}
+	digestOn := 0
+	if cur.DigestOn {
+		digestOn = 1
+	}
+	remindDef := 0
+	if cur.RemindDefault {
+		remindDef = 1
+	}
+	_, err = tx.Exec(`UPDATE settings SET theme=?,accent=?,digest_on=?,digest_time=?,remind_default=?,week_start=?,default_category_id=?,seq=?,updated_at=? WHERE id=1`,
+		cur.Theme, cur.Accent, digestOn, cur.DigestTime, remindDef, cur.WeekStart, cur.DefaultCategoryID, seq, nowStr)
+	if err != nil {
+		return PublicSettings{}, err
+	}
+	row = tx.QueryRow(`SELECT ` + settingsColumns + ` FROM settings WHERE id=1`)
+	st, err := scanSettings(row)
+	if err != nil {
+		return PublicSettings{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return PublicSettings{}, err
+	}
+	s.notify(seq)
+	return st.Public(), nil
+}

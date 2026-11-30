@@ -170,3 +170,71 @@ Review aggregates, export, Telegram reminders/scheduler, category CRUD,
 theme/accent settings endpoints, stop-series, anchor modes, end-date UI,
 sqlc codegen. Columns for these already exist where the spec defines them
 (`remind_at`, `recurrence_end_date`, `series_stopped_at`, `settings`).
+
+---
+
+## Phase 2/3 additions (frozen append)
+
+All timestamps RFC3339 server-set; seq contract unchanged — every new write stamps `seq` inside its transaction, including settings and category rows.
+
+### Recurrence controls
+
+- `POST /api/tasks/:id/stop-series` — sets `series_stopped_at` (server now) on this instance and its series root (`instance_of_id` target, or itself when it is the root). Completing or skipping a stopped series spawns nothing. Returns `200 {"task":<task>}`; missing → `404`.
+- `POST /api/tasks/:id/resume-series` — clears `series_stopped_at` on this instance and its root; `skipped` → `open` on resume (done/abandoned stay as history). Returns `200 {"task":<task>}`.
+- `recurrence_anchor` (`fixed|completion`) and `recurrence_end_date` are now accepted on `PATCH /api/tasks/:id`. Spawn logic: `fixed` advances from the previous `instance_date` (or `due_at`); `completion` advances from the completion date (Africa/Cairo). Completing an overdue instance spawns exactly one next instance, never a burst.
+
+### Categories
+
+Category shape: `{"id", "name", "color", "sort_order", "archived", "seq", "created_at", "updated_at"}`. Archived categories are returned in lists with `archived:true`; historical tasks keep resolving their `name`/`color`. The client excludes archived categories from capture parsing.
+
+- `POST /api/categories` `{name, color}` → `201 {"category":<category>}`. `name` required and unique, `color` must be `#RRGGBB` hex; violations → `400`.
+- `PATCH /api/categories/:id` `{name?, color?}` → `200 {"category":<category>}` (same validation).
+- `POST /api/categories/:id/archive` → `200 {"category":<category>}` with `archived:true`.
+- `POST /api/categories/:id/restore` → `200 {"category":<category>}` with `archived:false`.
+- `GET /api/categories` already returns `archived` on every row.
+
+### Settings (single row, cross-device)
+
+`GET /api/settings` → `200 {"settings":{"theme","accent","digest_on","digest_time","remind_default","week_start","default_category_id","tg_bot","tg_chat","tg_connected","seq"}}`. Defaults on a fresh DB: `theme=near-black`, `accent=white`, `digest_on=true`, `digest_time=08:30`, `remind_default=true`, `week_start=6` (Saturday, 0=Sunday). The Telegram bot token is write-only and is **never** returned, logged, or included in any response or export.
+
+- `PUT /api/settings` partial `{theme?,accent?,digest_on?,digest_time?,remind_default?,week_start?,default_category_id?}` → `200 {"settings":...}`. Enums: `theme: near-black|charcoal|paper`, `accent: white|blue|green|pink|orange|purple|cyan|yellow|indigo`, `week_start: 0-6 int or saturday|sunday|monday|...` (normalized to int), `digest_time: HH:MM`. Invalid values → `400`. `default_category_id: null` clears the default.
+- `POST /api/settings/telegram/connect` `{token, chat_id}` — calls Telegram `getMe` (custom HTTP client, base URL overridable via `DONELOG_TELEGRAM_API_BASE`) then sends a test message. On success stores the token, `tg_bot` (`@username`), `tg_chat`, `tg_connected=true`, bumps `seq`, returns `200 {"settings":...}` (no token). On any Telegram failure → `502 {"error": ...}` and **nothing is stored**.
+- `POST /api/settings/telegram/disconnect` → clears the token and sets `tg_connected=false`, bumps `seq`, returns `200 {"settings":...}`.
+
+### Review (SQL aggregates)
+
+- `GET /api/review?range=week|month|year|all` (default `month`, Africa/Cairo boundaries) → `200 {"range","done","abandoned","skipped","still_open","overdue","completion_rate","by_category","monthly","longest_open","abandoned_list"}`. `done`/`abandoned`/`skipped` count tasks closed inside the range (`all` = lifetime); `still_open`/`overdue` are current (`overdue` = open/deferred with `due_at < today`). `completion_rate = done/(done+abandoned)` (`0` when denominator is 0). `monthly` is 12 `{month:YYYY-MM, done}` entries, oldest first, done counts per calendar month. `longest_open` is the 5 oldest open/deferred tasks with `days_open` in whole days (Africa/Cairo). `abandoned_list` contains `{id,title,reason,abandoned_at}` inside the range. Invalid range → `400`.
+
+### Export
+
+- `GET /api/export.json` → `200 {"tasks","activity","categories","settings","exported_at"}` — full ledger snapshot; `settings` is the public shape above (no token).
+- `GET /api/export/markdown?month=YYYY-MM` (default current month, Africa/Cairo) → `200 text/markdown`. Format:
+
+  ```markdown
+  # DoneLog — <Month YYYY>
+
+  > <done> done · <abandoned> abandoned · <skipped> skipped · completion <pct>%
+
+  ## Done
+  - [x] **<title>** — <category> · <YYYY-MM-DD HH:MM>
+    > <notes>
+
+  ## Abandoned
+  - [ ] **<title>** — <category> · <timestamp>
+    > <reason>
+
+  ## Skipped occurrences
+  - [ ] **<title>** — <category> · <timestamp>
+
+  ## Still open at export
+  - [ ] **<title>** — <category> · due <YYYY-MM-DD>
+  ```
+
+  Invalid `month` → `400`.
+
+### Scheduler / reminders (in-process)
+
+- `main` runs a 30s ticker goroutine. Each tick: (a) sends due per-task reminders (`reminder_enabled && remind_at <= now && status in (open,deferred)`, not already recorded); (b) at or after `digest_time` (Africa/Cairo) on the current day, if `digest_on`, sends the daily digest `DoneLog · <date>` with `DUE TODAY (n)`, `OVERDUE (n)`, `FLAGGED (n)` sections. Both go through the Telegram transport interface (real HTTP POST in production, fake in tests).
+- Dedupe table `sent_reminders(dedupe_key PK, sent_at)`: per-task keys `task:<id>:<remind_at>`, digest keys `digest:YYYY-MM-DD`. Survives restarts, so each reminder/digest sends exactly once.
+- Retry with backoff (100ms/200ms/400ms) on Telegram 5xx / network errors; on 4xx the send is recorded and skipped (no retry). A message that fails with 5xx after retries is **not** recorded and is retried on the next tick.
+- Telegram base URL: env `DONELOG_TELEGRAM_API_BASE` (default `https://api.telegram.org`).
