@@ -142,7 +142,6 @@ export function App() {
 
   const focusSearch = useCallback(() => {
     setSearchOpen(true);
-    window.setTimeout(() => document.getElementById('topbar-search')?.focus(), 60);
   }, []);
 
   const navigate = useCallback((v: View) => {
@@ -313,12 +312,14 @@ export function App() {
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg>
             <input
               id="topbar-search"
-              type="search"
+              type="text"
+              role="searchbox"
+              name="donelog-ledger-search"
               placeholder="Search the whole ledger…"
               aria-label="Search the whole ledger"
               value={searchText}
-              onChange={(e) => { setSearchText(e.target.value); setSearchOpen(e.target.value.length > 0); }}
-              onKeyDown={(e) => { if (e.key === 'Escape') { setSearchOpen(false); (e.target as HTMLInputElement).blur(); } }}
+              onChange={(e) => setSearchText(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Escape') { setSearchOpen(false); (e.target as HTMLInputElement).blur(); } if (e.key === 'Enter') setSearchOpen(true); }}
               autoComplete="off"
             />
             <span className="kbd">/</span>
