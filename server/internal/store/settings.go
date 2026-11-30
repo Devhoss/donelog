@@ -116,7 +116,7 @@ func scanSettings(row interface{ Scan(dest ...any) error }) (Settings, error) {
 	var token sql.NullString
 	var updated sql.NullString
 	var userID sql.NullInt64
-	err := row.Scan(&st.ID, &st.Theme, &st.Accent, &digestOn, &st.DigestTime, &remindDefault, &st.WeekStart, &defCat, &st.TgBot, &st.TgChat, &tgConnected, &token, &st.Seq, &updated, &userID)
+	err := row.Scan(&userID, &st.Theme, &st.Accent, &digestOn, &st.DigestTime, &remindDefault, &st.WeekStart, &defCat, &st.TgBot, &st.TgChat, &tgConnected, &token, &st.Seq, &updated)
 	if err != nil {
 		return st, err
 	}
@@ -132,21 +132,37 @@ func scanSettings(row interface{ Scan(dest ...any) error }) (Settings, error) {
 		st.UpdatedAt = updated.String
 	}
 	st.UserID = nullIntPtr(userID)
+	if userID.Valid {
+		st.ID = userID.Int64
+	}
 	return st, nil
 }
 
-const settingsColumns = `id,theme,accent,digest_on,digest_time,remind_default,week_start,default_category_id,tg_bot,tg_chat,tg_connected,tg_token,seq,updated_at,user_id`
+const userSettingsColumns = `user_id,theme,accent,digest_on,digest_time,remind_default,week_start,default_category_id,tg_bot,tg_chat,tg_connected,tg_token,seq,updated_at`
 
-func (s *Store) GetSettings() (Settings, error) {
-	row := s.DB.QueryRow(`SELECT ` + settingsColumns + ` FROM settings WHERE id=1`)
+func defaultSettings(userID int64) Settings {
+	uid := userID
+	return Settings{ID: userID, Theme: "near-black", Accent: "white", DigestOn: true, DigestTime: "08:30", RemindDefault: true, WeekStart: 6, TgBot: "", TgChat: "", UserID: &uid}
+}
+
+func ensureUserSettingsTx(exec func(q string, args ...any) (sql.Result, error), userID int64) error {
+	_, err := exec(`INSERT OR IGNORE INTO user_settings(user_id,theme,accent,digest_on,digest_time,remind_default,week_start,tg_bot,tg_chat,tg_connected,seq,updated_at) VALUES(?,'near-black','white',1,'08:30',1,6,'','',0,0,'')`, userID)
+	return err
+}
+
+func (s *Store) GetSettings(userID int64) (Settings, error) {
+	if err := ensureUserSettingsTx(func(q string, args ...any) (sql.Result, error) { return s.DB.Exec(q, args...) }, userID); err != nil {
+		return Settings{}, err
+	}
+	row := s.DB.QueryRow(`SELECT ` + userSettingsColumns + ` FROM user_settings WHERE user_id=?`, userID)
 	st, err := scanSettings(row)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Settings{Theme: "near-black", Accent: "white", DigestOn: true, DigestTime: "08:30", RemindDefault: true, WeekStart: 6, TgBot: "", TgChat: ""}, nil
+		return defaultSettings(userID), nil
 	}
 	return st, err
 }
 
-func (s *Store) UpdateSettings(p SettingsPatch) (PublicSettings, error) {
+func (s *Store) UpdateSettings(userID int64, p SettingsPatch) (PublicSettings, error) {
 	if p.Theme != nil && !validThemes[*p.Theme] {
 		return PublicSettings{}, fmt.Errorf("%w: invalid theme", ErrBadRequest)
 	}
@@ -166,21 +182,14 @@ func (s *Store) UpdateSettings(p SettingsPatch) (PublicSettings, error) {
 		return PublicSettings{}, err
 	}
 	defer tx.Rollback()
-	row := tx.QueryRow(`SELECT ` + settingsColumns + ` FROM settings WHERE id=1`)
+	exec := func(q string, args ...any) (sql.Result, error) { return tx.Exec(q, args...) }
+	if err := ensureUserSettingsTx(exec, userID); err != nil {
+		return PublicSettings{}, err
+	}
+	row := tx.QueryRow(`SELECT ` + userSettingsColumns + ` FROM user_settings WHERE user_id=?`, userID)
 	cur, err := scanSettings(row)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			if _, err := tx.Exec(`INSERT INTO settings(id,theme,accent,digest_on,digest_time,remind_default,week_start,tg_bot,tg_chat,tg_connected,seq,updated_at) VALUES(1,'near-black','white',1,'08:30',1,6,'','',0,0,?)`, nowStr); err != nil {
-				return PublicSettings{}, err
-			}
-			row = tx.QueryRow(`SELECT ` + settingsColumns + ` FROM settings WHERE id=1`)
-			cur, err = scanSettings(row)
-			if err != nil {
-				return PublicSettings{}, err
-			}
-		} else {
-			return PublicSettings{}, err
-		}
+		return PublicSettings{}, err
 	}
 	if p.Theme != nil {
 		cur.Theme = *p.Theme
@@ -224,12 +233,12 @@ func (s *Store) UpdateSettings(p SettingsPatch) (PublicSettings, error) {
 	if cur.RemindDefault {
 		remindDef = 1
 	}
-	_, err = tx.Exec(`UPDATE settings SET theme=?,accent=?,digest_on=?,digest_time=?,remind_default=?,week_start=?,default_category_id=?,seq=?,updated_at=? WHERE id=1`,
-		cur.Theme, cur.Accent, digestOn, cur.DigestTime, remindDef, cur.WeekStart, cur.DefaultCategoryID, seq, nowStr)
+	_, err = tx.Exec(`UPDATE user_settings SET theme=?,accent=?,digest_on=?,digest_time=?,remind_default=?,week_start=?,default_category_id=?,seq=?,updated_at=? WHERE user_id=?`,
+		cur.Theme, cur.Accent, digestOn, cur.DigestTime, remindDef, cur.WeekStart, cur.DefaultCategoryID, seq, nowStr, userID)
 	if err != nil {
 		return PublicSettings{}, err
 	}
-	row = tx.QueryRow(`SELECT ` + settingsColumns + ` FROM settings WHERE id=1`)
+	row = tx.QueryRow(`SELECT ` + userSettingsColumns + ` FROM user_settings WHERE user_id=?`, userID)
 	st, err := scanSettings(row)
 	if err != nil {
 		return PublicSettings{}, err
@@ -239,4 +248,21 @@ func (s *Store) UpdateSettings(p SettingsPatch) (PublicSettings, error) {
 	}
 	s.notify(seq)
 	return st.Public(), nil
+}
+
+func (s *Store) AllUserIDs() ([]int64, error) {
+	rows, err := s.DB.Query(`SELECT id FROM users ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }

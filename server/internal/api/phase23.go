@@ -110,7 +110,8 @@ func (a *API) restoreCategory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) getSettings(w http.ResponseWriter, r *http.Request) {
-	st, err := a.Store.GetSettings()
+	user, _ := userFromRequest(r)
+	st, err := a.Store.GetSettings(user.ID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -189,7 +190,12 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 			patch.DefaultCategoryID = &id
 		}
 	}
-	res, err := a.Store.UpdateSettings(patch)
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	res, err := a.Store.UpdateSettings(user.ID, patch)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -210,7 +216,8 @@ func (a *API) telegramConnect(w http.ResponseWriter, r *http.Request) {
 	if tg == nil {
 		tg = store.NewTelegramClient()
 	}
-	res, err := a.Store.ConnectTelegram(body.Token, body.ChatID, tg)
+	userU, _ := userFromRequest(r)
+	res, err := a.Store.ConnectTelegram(userU.ID, body.Token, body.ChatID, tg)
 	if err != nil {
 		if errors.Is(err, store.ErrTelegram) {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
@@ -224,7 +231,8 @@ func (a *API) telegramConnect(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) telegramDisconnect(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(io.Discard, r.Body)
-	res, err := a.Store.DisconnectTelegram()
+	userU, _ := userFromRequest(r)
+	res, err := a.Store.DisconnectTelegram(userU.ID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -243,7 +251,8 @@ func (a *API) review(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) exportJSON(w http.ResponseWriter, r *http.Request) {
-	res, err := a.Store.ExportJSON()
+	user, _ := userFromRequest(r)
+	res, err := a.Store.ExportJSON(user.ID)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -252,8 +261,9 @@ func (a *API) exportJSON(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) exportMarkdown(w http.ResponseWriter, r *http.Request) {
+	user, _ := userFromRequest(r)
 	month := r.URL.Query().Get("month")
-	body, err := a.Store.ExportMarkdown(month)
+	body, err := a.Store.ExportMarkdown(user.ID, month)
 	if err != nil {
 		writeErr(w, err)
 		return

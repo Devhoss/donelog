@@ -59,14 +59,17 @@ export function App() {
   const { toasts, push } = useToasts();
 
   useEffect(() => {
-    api.getMe().then((me) => {
-      const u = normalizeMe(me);
-      if (u) setUser(u);
-      setAuthed(true);
-    }).catch((e: any) => {
-      if (e?.status === 401) setAuthed(false);
-      else api.listCategories().then(() => setAuthed(true)).catch((e2: any) => setAuthed(e2?.status === 401 ? false : true));
-    });
+    api.authState()
+      .then((st: any) => {
+        if (st?.authed) {
+          const u = normalizeMe(st);
+          if (u) setUser(u);
+          setAuthed(true);
+        } else {
+          setAuthed(false);
+        }
+      })
+      .catch(() => api.listCategories().then(() => setAuthed(true)).catch((e2: any) => setAuthed(e2?.status === 401 ? false : true)));
   }, [setUser]);
 
   useEffect(() => {

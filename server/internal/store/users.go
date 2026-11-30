@@ -100,32 +100,33 @@ func (s *Store) adoptSettingsTx(tx *sql.Tx, userID int64) error {
 		}
 		return s.DB.Exec(q, args...)
 	}
-	res, err := exec(`UPDATE settings SET user_id=? WHERE user_id IS NULL`, userID)
-	if err != nil {
+	if err := ensureUserSettingsTx(exec, userID); err != nil {
 		return err
 	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected > 0 {
-		s.invalidateLocation()
-		return nil
-	}
-	_, err = exec(`INSERT OR IGNORE INTO settings(id,theme,accent,digest_on,digest_time,remind_default,week_start,tg_bot,tg_chat,tg_connected,seq,updated_at,user_id) VALUES(1,'near-black','white',1,'08:30',1,6,'','',0,0,'',?)`, userID)
-	if err == nil {
-		s.invalidateLocation()
-	}
-	return err
+	s.invalidateLocation()
+	return nil
 }
 
-func (s *Store) settingsTimezone() string {
+func (s *Store) firstUserTimezone() string {
 	var tz sql.NullString
-	err := s.DB.QueryRow(`SELECT u.timezone FROM settings s LEFT JOIN users u ON u.id = s.user_id WHERE s.id=1`).Scan(&tz)
+	err := s.DB.QueryRow(`SELECT timezone FROM users ORDER BY id ASC LIMIT 1`).Scan(&tz)
 	if err != nil || !tz.Valid || tz.String == "" {
 		return "Africa/Cairo"
 	}
 	return tz.String
+}
+
+func (s *Store) LocationForUser(userID int64) *time.Location {
+	var tz sql.NullString
+	err := s.DB.QueryRow(`SELECT timezone FROM users WHERE id=?`, userID).Scan(&tz)
+	if err != nil || !tz.Valid || tz.String == "" {
+		return Cairo
+	}
+	loc, err := time.LoadLocation(tz.String)
+	if err != nil {
+		return Cairo
+	}
+	return loc
 }
 
 func (s *Store) Location() *time.Location {
@@ -134,7 +135,7 @@ func (s *Store) Location() *time.Location {
 	if s.locCached != nil {
 		return s.locCached
 	}
-	tz := s.settingsTimezone()
+	tz := s.firstUserTimezone()
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
 		loc = Cairo

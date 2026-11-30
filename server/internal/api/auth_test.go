@@ -81,12 +81,12 @@ func TestSignupCreatesUserSessionAndMe(t *testing.T) {
 	if me.Username != "alice_1" {
 		t.Fatalf("me username %q", me.Username)
 	}
-	var settingsUserID *int64
-	if err := env.store.DB.QueryRow(`SELECT user_id FROM settings WHERE id=1`).Scan(&settingsUserID); err != nil {
+	var settingsCount int
+	if err := env.store.DB.QueryRow(`SELECT COUNT(*) FROM user_settings WHERE user_id=?`, user.ID).Scan(&settingsCount); err != nil {
 		t.Fatal(err)
 	}
-	if settingsUserID == nil || *settingsUserID != user.ID {
-		t.Fatalf("settings not adopted: %v want %d", settingsUserID, user.ID)
+	if settingsCount != 1 {
+		t.Fatalf("user_settings row not created for user %d (count=%d)", user.ID, settingsCount)
 	}
 }
 

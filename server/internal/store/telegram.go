@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -172,7 +173,7 @@ type Sender interface {
 	SendMessage(token, chatID, text string) error
 }
 
-func (s *Store) ConnectTelegram(token, chatID string, tg *TelegramClient) (PublicSettings, error) {
+func (s *Store) ConnectTelegram(userID int64, token, chatID string, tg *TelegramClient) (PublicSettings, error) {
 	token = strings.TrimSpace(token)
 	chatID = strings.TrimSpace(chatID)
 	if token == "" {
@@ -206,14 +207,18 @@ func (s *Store) ConnectTelegram(token, chatID string, tg *TelegramClient) (Publi
 		return PublicSettings{}, err
 	}
 	defer tx.Rollback()
+	exec := func(q string, args ...any) (sql.Result, error) { return tx.Exec(q, args...) }
+	if err := ensureUserSettingsTx(exec, userID); err != nil {
+		return PublicSettings{}, err
+	}
 	seq, err := nextSeq(tx)
 	if err != nil {
 		return PublicSettings{}, err
 	}
-	if _, err := tx.Exec(`UPDATE settings SET tg_token=?,tg_bot=?,tg_chat=?,tg_connected=1,seq=?,updated_at=? WHERE id=1`, token, bot, chatID, seq, nowStr); err != nil {
+	if _, err := tx.Exec(`UPDATE user_settings SET tg_token=?,tg_bot=?,tg_chat=?,tg_connected=1,seq=?,updated_at=? WHERE user_id=?`, token, bot, chatID, seq, nowStr, userID); err != nil {
 		return PublicSettings{}, err
 	}
-	row := tx.QueryRow(`SELECT ` + settingsColumns + ` FROM settings WHERE id=1`)
+	row := tx.QueryRow(`SELECT ` + userSettingsColumns + ` FROM user_settings WHERE user_id=?`, userID)
 	st, err := scanSettings(row)
 	if err != nil {
 		return PublicSettings{}, err
@@ -225,7 +230,7 @@ func (s *Store) ConnectTelegram(token, chatID string, tg *TelegramClient) (Publi
 	return st.Public(), nil
 }
 
-func (s *Store) DisconnectTelegram() (PublicSettings, error) {
+func (s *Store) DisconnectTelegram(userID int64) (PublicSettings, error) {
 	now := s.now()
 	nowStr := fmtTime(now)
 	tx, err := s.DB.Begin()
@@ -233,14 +238,18 @@ func (s *Store) DisconnectTelegram() (PublicSettings, error) {
 		return PublicSettings{}, err
 	}
 	defer tx.Rollback()
+	exec := func(q string, args ...any) (sql.Result, error) { return tx.Exec(q, args...) }
+	if err := ensureUserSettingsTx(exec, userID); err != nil {
+		return PublicSettings{}, err
+	}
 	seq, err := nextSeq(tx)
 	if err != nil {
 		return PublicSettings{}, err
 	}
-	if _, err := tx.Exec(`UPDATE settings SET tg_token=NULL,tg_connected=0,seq=?,updated_at=? WHERE id=1`, seq, nowStr); err != nil {
+	if _, err := tx.Exec(`UPDATE user_settings SET tg_token=NULL,tg_connected=0,seq=?,updated_at=? WHERE user_id=?`, seq, nowStr, userID); err != nil {
 		return PublicSettings{}, err
 	}
-	row := tx.QueryRow(`SELECT ` + settingsColumns + ` FROM settings WHERE id=1`)
+	row := tx.QueryRow(`SELECT ` + userSettingsColumns + ` FROM user_settings WHERE user_id=?`, userID)
 	st, err := scanSettings(row)
 	if err != nil {
 		return PublicSettings{}, err

@@ -408,7 +408,7 @@ func TestTelegramConnectSuccess(t *testing.T) {
 	if strings.Contains(raw, token) {
 		t.Fatalf("GET settings leaked token: %s", raw)
 	}
-	st, err := env.store.GetSettings()
+	st, err := env.store.GetSettings(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +531,7 @@ func TestTelegramFailureStoresNothing(t *testing.T) {
 	if s["tg_connected"] != false {
 		t.Fatalf("after failure tg_connected=%v want false", s["tg_connected"])
 	}
-	st, err := env.store.GetSettings()
+	st, err := env.store.GetSettings(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -553,7 +553,11 @@ func (f *fakeSender) SendMessage(token, chatID, text string) error {
 
 func connectForScheduler(t *testing.T, st *store.Store) {
 	t.Helper()
-	if _, err := st.DB.Exec(`UPDATE settings SET tg_token='tok',tg_chat='123',tg_connected=1 WHERE id=1`); err != nil {
+	u, err := st.CreateUser("sched@example.com", "scheduser", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB.Exec(`UPDATE user_settings SET tg_token='tok',tg_chat='123',tg_connected=1 WHERE user_id=?`, u.ID); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -604,7 +608,11 @@ func TestDigestNotSentWhenOff(t *testing.T) {
 	defer sdb.Close()
 	st := &store.Store{DB: sdb}
 	connectForScheduler(t, st)
-	if _, err := st.DB.Exec(`UPDATE settings SET digest_on=0,digest_time='00:00' WHERE id=1`); err != nil {
+	var schedID int64
+	if err := st.DB.QueryRow(`SELECT id FROM users WHERE username='scheduser'`).Scan(&schedID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB.Exec(`UPDATE user_settings SET digest_on=0,digest_time='00:00' WHERE user_id=?`, schedID); err != nil {
 		t.Fatal(err)
 	}
 	oldSleep := store.Sleep

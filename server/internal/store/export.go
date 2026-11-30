@@ -14,7 +14,7 @@ type ExportResult struct {
 	ExportedAt string         `json:"exported_at"`
 }
 
-func (s *Store) ExportJSON() (ExportResult, error) {
+func (s *Store) ExportJSON(userID int64) (ExportResult, error) {
 	now := s.now()
 	tasks, err := s.ListTasks("all")
 	if err != nil {
@@ -24,7 +24,7 @@ func (s *Store) ExportJSON() (ExportResult, error) {
 	if err != nil {
 		return ExportResult{}, err
 	}
-	st, err := s.GetSettings()
+	st, err := s.GetSettings(userID)
 	if err != nil {
 		return ExportResult{}, err
 	}
@@ -69,7 +69,7 @@ type mdTask struct {
 	flag   string
 }
 
-func (s *Store) ExportMarkdown(monthStr string) (string, error) {
+func (s *Store) ExportMarkdown(userID int64, monthStr string) (string, error) {
 	loc := s.Location()
 	nowCairo := s.now()
 	monthStart := time.Time{}

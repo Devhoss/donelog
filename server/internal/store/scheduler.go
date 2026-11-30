@@ -51,14 +51,42 @@ func truncateToSecond(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, t.Location())
 }
 
-func (s *Store) RunDueReminders(sender Sender, now time.Time) (int, error) {
-	st, err := s.GetSettings()
+func (s *Store) pairedSettings() ([]Settings, error) {
+	rows, err := s.DB.Query(`SELECT ` + userSettingsColumns + ` FROM user_settings WHERE tg_connected=1 AND tg_token IS NOT NULL AND tg_token <> '' AND tg_chat <> ''`)
 	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Settings
+	for rows.Next() {
+		st, err := scanSettings(rows)
+		if err != nil {
+			return nil, err
+		}
+		if st.UserID != nil {
+			out = append(out, st)
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) RunDueReminders(sender Sender, now time.Time) (int, error) {
+	paired, err := s.pairedSettings()
+	if err != nil || len(paired) == 0 {
 		return 0, err
 	}
-	if !st.TgConnected || st.TgToken == nil || *st.TgToken == "" || st.TgChat == "" {
-		return 0, nil
+	sent := 0
+	for _, st := range paired {
+		n, err := s.runDueRemindersFor(sender, now, st)
+		sent += n
+		if err != nil {
+			return sent, err
+		}
 	}
+	return sent, nil
+}
+
+func (s *Store) runDueRemindersFor(sender Sender, now time.Time, st Settings) (int, error) {
 	nowStr := truncateToSecond(now.UTC()).Format(time.RFC3339)
 	rows, err := s.DB.Query(`SELECT id,title,due_at,due_time,remind_at,category_id FROM tasks WHERE reminder_enabled=1 AND remind_at IS NOT NULL AND remind_at <= ? AND status IN ('open','deferred') ORDER BY remind_at ASC`, nowStr)
 	if err != nil {
@@ -93,10 +121,6 @@ func (s *Store) RunDueReminders(sender Sender, now time.Time) (int, error) {
 	sent := 0
 	for _, d := range due {
 		remindStr := d.remind.String
-		key := fmt.Sprintf("task:%d:%s", d.id, remindStr)
-		if s.isSent(key) {
-			continue
-		}
 		catName := ""
 		if d.cat.Valid {
 			if name, _, err := s.CategoryNameColor(&d.cat.Int64); err == nil {
@@ -113,6 +137,17 @@ func (s *Store) RunDueReminders(sender Sender, now time.Time) (int, error) {
 				text += " " + d.dueTm.String
 			}
 		}
+		uid := int64(0)
+		if st.UserID != nil {
+			uid = *st.UserID
+		}
+		key := fmt.Sprintf("task:%d:%s:user:%d", d.id, remindStr, uid)
+		if s.isSent(key) {
+			continue
+		}
+		if st.TgToken == nil {
+			continue
+		}
 		if err := sendWithRetry(sender, *st.TgToken, st.TgChat, text); err != nil {
 			if Is4xx(err) {
 				_ = s.recordSent(key, now)
@@ -128,68 +163,76 @@ func (s *Store) RunDueReminders(sender Sender, now time.Time) (int, error) {
 }
 
 func (s *Store) RunDigest(sender Sender, now time.Time) (bool, error) {
-	st, err := s.GetSettings()
+	userIDs, err := s.AllUserIDs()
 	if err != nil {
 		return false, err
 	}
-	if !st.DigestOn || !st.TgConnected || st.TgToken == nil || *st.TgToken == "" || st.TgChat == "" {
-		return false, nil
-	}
-	loc := s.Location()
-	nowCairo := now.In(loc)
-	hhmm := st.DigestTime
-	if !validDigestTime(hhmm) {
-		return false, nil
-	}
-	var hh int
-	var mm int
-	fmt.Sscanf(hhmm, "%d:%d", &hh, &mm)
-	digestAt := time.Date(nowCairo.Year(), nowCairo.Month(), nowCairo.Day(), hh, mm, 0, 0, loc)
-	if nowCairo.Before(digestAt) {
-		return false, nil
-	}
-	todayStr := nowCairo.Format("2006-01-02")
-	key := "digest:" + todayStr
-	if s.isSent(key) {
-		return false, nil
-	}
-	dueToday, err := s.digestList(`due_at = ? AND status IN ('open','deferred') ORDER BY due_at ASC`, todayStr)
-	if err != nil {
-		return false, err
-	}
-	overdue, err := s.digestList(`due_at < ? AND due_at IS NOT NULL AND status IN ('open','deferred') ORDER BY due_at ASC`, todayStr)
-	if err != nil {
-		return false, err
-	}
-	flagged, err := s.digestList(`priority='flag' AND status IN ('open','deferred') AND due_at IS NOT NULL AND due_at <= ? ORDER BY due_at ASC`, todayStr)
-	if err != nil {
-		return false, err
-	}
-	var b strings.Builder
-	b.WriteString("DoneLog · " + nowCairo.Format("Mon 2 Jan") + "\n")
-	b.WriteString("\nDUE TODAY (" + fmt.Sprint(len(dueToday)) + ")\n")
-	for _, t := range dueToday {
-		b.WriteString(t + "\n")
-	}
-	b.WriteString("\nOVERDUE (" + fmt.Sprint(len(overdue)) + ")\n")
-	for _, t := range overdue {
-		b.WriteString(t + "\n")
-	}
-	b.WriteString("\nFLAGGED (" + fmt.Sprint(len(flagged)) + ")\n")
-	for _, t := range flagged {
-		b.WriteString(t + "\n")
-	}
-	text := strings.TrimRight(b.String(), "\n")
-	if err := sendWithRetry(sender, *st.TgToken, st.TgChat, text); err != nil {
-		if Is4xx(err) {
-			_ = s.recordSent(key, now)
+	sentAny := false
+	for _, userID := range userIDs {
+		st, err := s.GetSettings(userID)
+		if err != nil {
+			return sentAny, err
 		}
-		return false, nil
+		if !st.DigestOn || !st.TgConnected || st.TgToken == nil || *st.TgToken == "" || st.TgChat == "" {
+			continue
+		}
+		loc := s.LocationForUser(userID)
+		nowLocal := now.In(loc)
+		hhmm := st.DigestTime
+		if !validDigestTime(hhmm) {
+			continue
+		}
+		var hh int
+		var mm int
+		fmt.Sscanf(hhmm, "%d:%d", &hh, &mm)
+		digestAt := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), hh, mm, 0, 0, loc)
+		if nowLocal.Before(digestAt) {
+			continue
+		}
+		todayStr := nowLocal.Format("2006-01-02")
+		key := fmt.Sprintf("digest:%s:user:%d", todayStr, userID)
+		if s.isSent(key) {
+			continue
+		}
+		dueToday, err := s.digestList(`due_at = ? AND status IN ('open','deferred') ORDER BY due_at ASC`, todayStr)
+		if err != nil {
+			return sentAny, err
+		}
+		overdue, err := s.digestList(`due_at < ? AND due_at IS NOT NULL AND status IN ('open','deferred') ORDER BY due_at ASC`, todayStr)
+		if err != nil {
+			return sentAny, err
+		}
+		flagged, err := s.digestList(`priority='flag' AND status IN ('open','deferred') AND due_at IS NOT NULL AND due_at <= ? ORDER BY due_at ASC`, todayStr)
+		if err != nil {
+			return sentAny, err
+		}
+		var b strings.Builder
+		b.WriteString("DoneLog · " + nowLocal.Format("Mon 2 Jan") + "\n")
+		b.WriteString("\nDUE TODAY (" + fmt.Sprint(len(dueToday)) + ")\n")
+		for _, t := range dueToday {
+			b.WriteString(t + "\n")
+		}
+		b.WriteString("\nOVERDUE (" + fmt.Sprint(len(overdue)) + ")\n")
+		for _, t := range overdue {
+			b.WriteString(t + "\n")
+		}
+		b.WriteString("\nFLAGGED (" + fmt.Sprint(len(flagged)) + ")\n")
+		for _, t := range flagged {
+			b.WriteString(t + "\n")
+		}
+		text := strings.TrimRight(b.String(), "\n")
+		if err := sendWithRetry(sender, *st.TgToken, st.TgChat, text); err != nil {
+			if Is4xx(err) {
+				_ = s.recordSent(key, now)
+			}
+			continue
+		}
+		if err := s.recordSent(key, now); err != nil {
+			return sentAny, err
+		}
+		sentAny = true
 	}
-	if err := s.recordSent(key, now); err != nil {
-		return false, err
-	}
-	return true, nil
+	return sentAny, nil
 }
 
 func (s *Store) digestList(where string, arg any) ([]string, error) {

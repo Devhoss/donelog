@@ -32,20 +32,27 @@ Optional env: `DONELOG_DB` (default `./data/donelog.db`),
 
 Sessions store a user_id alongside the token hash (migration `003_users.sql`
 adds `users`, `sessions.user_id`, `settings.user_id`; pre-existing session
-rows are cleared, forcing one re-login). The single existing `settings` row
-is lazily adopted by the first user who signs up or logs in
-(`UPDATE settings SET user_id = ? WHERE user_id IS NULL`), so the current
-theme/digest/Telegram configuration survives the upgrade.
+rows are cleared, forcing one re-login).
 
-Timezone source: the settings owner's `users.timezone` (default
-`Africa/Cairo`). The scheduler digest, review boundaries, export month
-boundaries, and today/reminder defaults all read that location via
-`Store.Location()`; behaviour is identical when it is `Africa/Cairo`.
+Settings are per-user (migration `005_per_user_settings.sql` adds the
+`user_settings` table, keyed by `user_id`). `user_settings` is the live table:
+every settings read/write — including the Telegram bot token, bot, chat, and
+connected flag — is scoped to the session user. Each existing legacy
+`settings` row is copied into `user_settings` under its owner `user_id`
+(a row with `user_id IS NULL` is left dormant). The legacy `settings` table
+stays in place but is no longer read or written by the server.
+
+Timezone source: each user's own `users.timezone` (default `Africa/Cairo`).
+The scheduler digest reads the per-user timezone; review boundaries, export
+month boundaries, and today/reminder defaults read the shared-ledger
+location, which is the earliest user's timezone (falling back to
+`Africa/Cairo`); behaviour is identical when it is `Africa/Cairo`.
 
 Shared-ledger limitation (v1, explicit): tasks and categories are NOT scoped
-per user — all logged-in users see and edit the same ledger. Only accounts,
-sessions, the settings row owner, and timezone are per-user; per-user data
-scoping is a v2 limitation, not implemented here.
+per user — all logged-in users see and edit the same ledger, and per-task
+reminders fan out to every paired user. Only accounts, sessions, settings
+(including Telegram pairing), and timezone are per-user; per-user data
+scoping for tasks/categories is a v2 limitation, not implemented here.
 
 ## Task shape
 
@@ -143,6 +150,10 @@ the target state is also a no-op (no extra activity row).
 Returns every task/activity/category row with `seq > since`, each ordered by
 `seq ASC`. `seq` is the current global `change_seq`. There are no tombstones:
 abandoned/skipped rows are still rows, with new status and new `seq`.
+Settings are per-user and are NOT part of this delta — each client
+re-fetches its own `/api/settings` (settings writes still bump the global
+`seq` inside their transaction, so an SSE ping tells clients to re-check,
+but a client never receives another user's settings via `/changes`).
 
 ### `GET /events` (alias `/api/events`) — SSE
 Auth via session cookie. `Content-Type: text/event-stream`. On every write:
@@ -221,13 +232,19 @@ Category shape: `{"id", "name", "color", "sort_order", "archived", "seq", "creat
 - `POST /api/categories/:id/restore` → `200 {"category":<category>}` with `archived:false`.
 - `GET /api/categories` already returns `archived` on every row.
 
-### Settings (single row, cross-device)
+### Settings (per-user, cross-device)
 
-`GET /api/settings` → `200 {"settings":{"theme","accent","digest_on","digest_time","remind_default","week_start","default_category_id","tg_bot","tg_chat","tg_connected","seq"}}`. Defaults on a fresh DB: `theme=near-black`, `accent=white`, `digest_on=true`, `digest_time=08:30`, `remind_default=true`, `week_start=6` (Saturday, 0=Sunday). The Telegram bot token is write-only and is **never** returned, logged, or included in any response or export.
+Every settings endpoint acts on the **session user's own** settings row.
+A second account always starts from the defaults
+(`theme=near-black`, `accent=white`, `digest_on=true`, `digest_time=08:30`,
+`remind_default=true`, `week_start=6` (Saturday, 0=Sunday)) and its writes
+never touch another user's row.
+
+`GET /api/settings` → `200 {"settings":{"theme","accent","digest_on","digest_time","remind_default","week_start","default_category_id","tg_bot","tg_chat","tg_connected","seq"}}`. The Telegram bot token is write-only and is **never** returned, logged, or included in any response or export.
 
 - `PUT /api/settings` partial `{theme?,accent?,digest_on?,digest_time?,remind_default?,week_start?,default_category_id?}` → `200 {"settings":...}`. Enums: `theme: near-black|charcoal|paper`, `accent: white|blue|green|pink|orange|purple|cyan|yellow|indigo`, `week_start: 0-6 int or saturday|sunday|monday|...` (normalized to int), `digest_time: HH:MM`. Invalid values → `400`. `default_category_id: null` clears the default.
-- `POST /api/settings/telegram/connect` `{token, chat_id}` — calls Telegram `getMe` (custom HTTP client, base URL overridable via `DONELOG_TELEGRAM_API_BASE`) then sends a test message. On success stores the token, `tg_bot` (`@username`), `tg_chat`, `tg_connected=true`, bumps `seq`, returns `200 {"settings":...}` (no token). On any Telegram failure → `502 {"error": ...}` and **nothing is stored**.
-- `POST /api/settings/telegram/disconnect` → clears the token and sets `tg_connected=false`, bumps `seq`, returns `200 {"settings":...}`.
+- `POST /api/settings/telegram/connect` `{token, chat_id}` — calls Telegram `getMe` (custom HTTP client, base URL overridable via `DONELOG_TELEGRAM_API_BASE`) then sends a test message. On success stores the token, `tg_bot` (`@username`), `tg_chat`, `tg_connected=true` **on the session user's own row**, bumps `seq`, returns `200 {"settings":...}` (no token). Each user pairs their own bot/chat. On any Telegram failure → `502 {"error": ...}` and **nothing is stored**.
+- `POST /api/settings/telegram/disconnect` → clears the session user's token and sets their `tg_connected=false`, bumps `seq`, returns `200 {"settings":...}`. Other users' pairings are unaffected.
 
 ### Review (SQL aggregates)
 

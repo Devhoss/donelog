@@ -37,6 +37,7 @@ export const api = {
     req<{ user?: Record<string, unknown> }>('api/login', { method: 'POST', body: JSON.stringify({ identifier, password }) }),
   signup: (email: string, username: string, password: string) =>
     req<{ user?: Record<string, unknown> }>('api/signup', { method: 'POST', body: JSON.stringify({ email, username, password }) }),
+  authState: () => req<{ authed?: boolean; user?: Record<string, unknown> }>('api/auth-state'),
   getMe: () => req<{ user?: Record<string, unknown> } & Record<string, unknown>>('api/me'),
   resetRequest: (identifier: string) => req<{ reset_token?: string; ok?: boolean }>('api/reset/request', { method: 'POST', body: JSON.stringify({ identifier }) }),
   resetConfirm: (token: string, password: string) => req<{ ok?: boolean }>('api/reset/confirm', { method: 'POST', body: JSON.stringify({ token, password }) }),

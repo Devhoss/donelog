@@ -94,6 +94,7 @@ func (a *API) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/healthz", a.healthz)
 	mux.HandleFunc("POST /api/signup", a.signup)
+	mux.HandleFunc("GET /api/auth-state", a.authState)
 	mux.HandleFunc("POST /api/reset/request", a.resetRequest)
 	mux.HandleFunc("POST /api/reset/confirm", a.resetConfirm)
 	mux.HandleFunc("POST /api/login", a.login)
@@ -295,6 +296,11 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.issueSession(w, user, http.StatusOK)
+}
+
+func (a *API) authState(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	writeJSON(w, http.StatusOK, map[string]any{"authed": ok, "user": user})
 }
 
 func (a *API) me(w http.ResponseWriter, r *http.Request) {
