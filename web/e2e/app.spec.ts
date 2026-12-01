@@ -415,12 +415,13 @@ test('layout holds at 390 / 820 / 1280 / 1600 in all three themes', async ({ pag
       await page.reload();
       await expect(page.getByRole('textbox', { name: 'Quick add' })).toBeVisible();
 
-      const metrics = await page.evaluate(() => ({
-        overflow: document.documentElement.scrollWidth - window.innerWidth,
-        appliedTheme: document.documentElement.dataset.theme,
-      }));
-      expect(metrics.appliedTheme, `${theme} at ${width}`).toBe(theme);
-      expect(metrics.overflow, `${theme} at ${width}`).toBeLessThanOrEqual(1);
+      // The theme arrives with the settings fetch after reload, so wait for it
+      // to settle instead of sampling the first painted frame.
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.dataset.theme), { message: `${theme} at ${width}` })
+        .toBe(theme);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow, `${theme} at ${width}`).toBeLessThanOrEqual(1);
     }
   }
   expect(pageErrors).toEqual([]);

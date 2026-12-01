@@ -185,7 +185,12 @@ button { font-family: inherit; }
   content: ''; position: absolute; left: 50%; bottom: 3px; width: 3px; height: 3px;
   margin-left: -1.5px; border-radius: 50%; background: currentColor; opacity: .7;
 }
-.sb-foot { margin-top: auto; display: flex; flex-direction: column; gap: 2px; padding-top: 12px; border-top: 1px solid rgba(255, 255, 255, .08); }
+.sb-foot {
+  position: sticky; bottom: -14px; z-index: 2;
+  margin-top: auto; display: flex; flex-direction: column; gap: 2px;
+  padding: 12px 0 4px; border-top: 1px solid rgba(255, 255, 255, .08);
+  background: var(--deep);
+}
 .sb-foot button {
   display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 0; border-radius: 9px;
   background: none; color: rgba(255, 255, 255, .62); font-size: 13px; cursor: pointer; text-align: left;
