@@ -56,7 +56,8 @@ describe('Today account-zone filtering', () => {
       expect(html).toContain('account today');
       expect(html).toContain('overdue');
       expect(html).not.toContain('UTC tomorrow');
-      expect(html).toContain('Today · 1');
+      expect(html).toContain('Today · ');
+      expect(html).toContain('0 of 1');
     } finally {
       vi.useRealTimers();
     }

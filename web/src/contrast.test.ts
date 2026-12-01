@@ -34,16 +34,17 @@ describe('contrast rows match the design readout', () => {
     const rows = contrastRows('near-black', 'white', cats);
     expect(rows.map((r) => r.label)).toEqual([
       'Body text', 'Secondary text', 'Muted meta', 'Accent button label', 'Accent on surface',
-      'Work label', 'Money label', 'Success', 'Danger',
+      'Work label', 'Money label', 'Overdue', 'Due date',
     ]);
     expect(rows[0].min).toBe(4.5);
     expect(rows[4].min).toBe(3);
     expect(ratio(rows[0].fg, rows[0].bg)).toBeGreaterThanOrEqual(4.5);
   });
-  it('chart hues cycle through 8 Apple hues and switch to light variants on paper', () => {
-    expect(chartHue(0, 'near-black')).toBe('#0A84FF');
-    expect(chartHue(8, 'near-black')).toBe('#0A84FF');
-    expect(chartHue(0, 'paper')).toBe('#0060DF');
-    expect(chartHue(-1, 'near-black')).toBe('#5E5CE6');
+  it('chart hues lead with the accent and switch to the light accent on paper', () => {
+    expect(chartHue(0, 'near-black')).toBe('#3D8BFF');
+    expect(chartHue(5, 'near-black')).toBe('#3D8BFF');
+    expect(chartHue(0, 'paper')).toBe('#1962CF');
+    expect(chartHue(0, 'near-black', 'pink')).toBe('#FF4D6D');
+    expect(chartHue(-1, 'near-black')).toBe('#E4604A');
   });
 });
