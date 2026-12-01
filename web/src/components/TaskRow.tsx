@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { api, ApiError, AuthChangedError } from '../lib/api';
 import { captureOfflineIdentity, enqueueOfflineOp, isCurrentOfflineIdentity, type OfflineIdentitySnapshot } from '../lib/offline';
@@ -5,6 +6,7 @@ import { newClientOpId } from '../lib/parse';
 import type { Task, Category } from '../lib/types';
 import { useUser } from '../lib/user';
 import { addDaysInZone, dateKeyInZone, DEFAULT_TIMEZONE, todayInZone } from '../lib/timezone';
+import { IconBell, IconFlag, IconMore, IconRepeat } from './icons';
 
 const TASK_VIEWS = ['today', 'all', 'done', 'open'] as const;
 type TaskView = typeof TASK_VIEWS[number];
@@ -154,12 +156,18 @@ export function useDeferTask() {
   };
 }
 
-export function TaskRow({ task, cat, onOpen, onComplete, onDefer }: {
+// Swipe thresholds from the redesign: 96px right records, 70px left defers.
+const RECORD_AT = 96;
+const DEFER_AT = 70;
+const SWIPE_MAX = 132;
+
+export function TaskRow({ task, cat, onOpen, onComplete, onDefer, onMore }: {
   task: Task;
   cat?: Category;
   onOpen: () => void;
   onComplete: () => void;
   onDefer: (until: string) => void;
+  onMore?: (event: { x: number; y: number }) => void;
 }) {
   const { timezone } = useUser();
   const now = new Date();
@@ -176,47 +184,120 @@ export function TaskRow({ task, cat, onOpen, onComplete, onDefer }: {
         : task.due_at
     : 'no date';
   const notesFirstLine = task.notes ? task.notes.split('\n')[0].trim() : '';
+  const [dx, setDx] = useState(0);
+  const start = useRef<{ x: number; y: number } | null>(null);
+  const axis = useRef<'none' | 'x' | 'y'>('none');
+
+  const end = (commit: boolean) => {
+    if (commit) {
+      if (dx >= RECORD_AT) onComplete();
+      else if (dx <= -DEFER_AT) onDefer(tomorrow);
+    }
+    start.current = null;
+    axis.current = 'none';
+    setDx(0);
+  };
+
   return (
-    <div className="row" onClick={onOpen} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') onOpen(); }}>
-      <button
-        className="tick"
-        aria-label={`Complete ${task.title}`}
-        onClick={(e) => { e.stopPropagation(); onComplete(); }}
-      >
-        <span className="tick-circle">✓</span>
-      </button>
-      <div className="body">
-        <div className="t-line">
-          {task.priority === 'flag' && <span className="t-flag" aria-label="flagged">⚑</span>}
-          <span className="t-title">{task.title}</span>
-          {task.due_time && !overdue && <span className="t-time mono">{task.due_time}</span>}
-          {task.reminder_enabled && <span className="remind-dot" aria-label="reminder">● remind</span>}
-        </div>
-        <div className="t-sub">
-          {cat && (
-            <span className="t-cat">
-              <span className="cat-dot" style={{ background: catColor(cat) }} />
-              <span className="cat-name">{cat.name}</span>
-            </span>
-          )}
-          <span className={overdue ? 'overdue' : soon ? 'soon' : ''}>{dueTxt}</span>
-          <span className="t-age">{age}d open</span>
-          {task.deferred_until && <span>deferred → {task.deferred_until}</span>}
-          {task.recurrence !== 'none' && <span className="badge rec">{task.recurrence}</span>}
-          {task.status === 'deferred' && <span className="badge def">deferred</span>}
-          {task.status === 'skipped' && <span className="badge sk">skipped</span>}
-        </div>
-        {notesFirstLine && <div className="t-note-preview">{notesFirstLine}</div>}
+    <div className="row" style={{ ['--cc' as string]: catColor(cat) }}>
+      <div className="row-swipe" aria-hidden="true">
+        <span className="rec">record</span>
+        <span className="def">defer</span>
       </div>
-      <span className="t-age mono" title="Days since capture">{age}d</span>
-      <button
-        className="defer-btn"
-        aria-label={`Defer ${task.title} to tomorrow`}
-        onClick={(e) => { e.stopPropagation(); onDefer(tomorrow); }}
-        title="Defer to tomorrow"
+      <div
+        className="row-card"
+        role="button"
+        tabIndex={0}
+        data-status={task.status}
+        style={{ transform: dx ? `translateX(${dx}px)` : undefined, transition: start.current ? 'none' : undefined }}
+        onClick={onOpen}
+        onKeyDown={(e) => { if (e.key === 'Enter') onOpen(); }}
+        onPointerDown={(e) => {
+          if (e.pointerType === 'mouse') return;
+          start.current = { x: e.clientX, y: e.clientY };
+          axis.current = 'none';
+        }}
+        onPointerMove={(e) => {
+          if (!start.current) return;
+          const ddx = e.clientX - start.current.x;
+          const ddy = e.clientY - start.current.y;
+          if (axis.current === 'none') {
+            if (Math.abs(ddx) < 6 && Math.abs(ddy) < 6) return;
+            axis.current = Math.abs(ddx) > Math.abs(ddy) ? 'x' : 'y';
+          }
+          if (axis.current !== 'x') return;
+          const damped = Math.sign(ddx) * Math.min(Math.abs(ddx) * 0.9, SWIPE_MAX);
+          setDx(damped);
+        }}
+        onPointerUp={() => end(true)}
+        onPointerCancel={() => end(false)}
+        onPointerLeave={() => { if (start.current) end(false); }}
       >
-        →
-      </button>
+        <button
+          className="tick"
+          aria-label={`Complete ${task.title}`}
+          aria-pressed={false}
+          onClick={(e) => { e.stopPropagation(); onComplete(); }}
+        >
+          <span className="ring">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M5 12.5l4.5 4.5L19 7" />
+            </svg>
+          </span>
+        </button>
+        <div className="row-body">
+          <div className="row-title">
+            {task.priority === 'flag' && <span className="flag-ic" aria-label="flagged"><IconFlag /></span>}
+            <span className="txt">{task.title}</span>
+          </div>
+          <div className="row-meta">
+            {cat && (
+              <>
+                <span className="cdot" style={{ background: catColor(cat) }} />
+                <span>{cat.name}</span>
+                <span className="sep">·</span>
+              </>
+            )}
+            <span className={overdue ? 'over' : soon ? 'soon' : ''}>{dueTxt}</span>
+            {task.due_time && !overdue && <span className="time">{task.due_time}</span>}
+            <span className="sep">·</span>
+            <span title="Days since capture">{age}d open</span>
+            {task.status === 'deferred' && (
+              <span className="defb">
+                <i className="cdot" style={{ background: 'currentColor', margin: 0 }} />
+                deferred{task.deferred_until ? <span className="d"> → {task.deferred_until}</span> : null}
+              </span>
+            )}
+            {task.status === 'skipped' && <span className="defb">skipped</span>}
+            {task.recurrence !== 'none' && <span className="rec2"><IconRepeat width={11} height={11} /> {task.recurrence}</span>}
+            {task.reminder_enabled && <span className="bell" aria-label="reminder"><IconBell width={11} height={11} /></span>}
+          </div>
+          {notesFirstLine && <div className="row-note">{notesFirstLine}</div>}
+        </div>
+        <div className="row-acts">
+          <button
+            className="rec"
+            aria-label={`Record ${task.title}`}
+            onClick={(e) => { e.stopPropagation(); onComplete(); }}
+          >record</button>
+          <button
+            aria-label={`Defer ${task.title} to tomorrow`}
+            title="Defer to tomorrow"
+            onClick={(e) => { e.stopPropagation(); onDefer(tomorrow); }}
+          >defer →</button>
+        </div>
+        <button
+          className="row-more"
+          aria-label={`More actions for ${task.title}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+            onMore?.({ x: r.right, y: r.bottom });
+          }}
+        >
+          <IconMore />
+        </button>
+      </div>
     </div>
   );
 }

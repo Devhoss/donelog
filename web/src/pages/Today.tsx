@@ -7,18 +7,19 @@ import type { Task, Category } from '../lib/types';
 import type { SavedView } from '../lib/savedViews';
 import { useUser } from '../lib/user';
 import { addDaysInZone, todayInZone } from '../lib/timezone';
+import { IconCalendar, IconChevronDown, IconInbox } from '../components/icons';
 
 export type TodayTab = 'today' | 'overdue' | 'next7' | 'all' | 'recurring' | 'nodate' | 'deferred';
 export type SortKey = 'due' | 'priority' | 'newest' | 'oldest' | 'category' | 'title' | 'manual';
 
-const TABS: [TodayTab, string][] = [
-  ['today', 'Today'],
-  ['overdue', 'Overdue'],
-  ['next7', 'Next 7'],
-  ['all', 'All open'],
-  ['recurring', 'Recurring'],
-  ['nodate', 'No date'],
+const SCOPES: [TodayTab, string][] = [
+  ['today', 'Due'],
+  ['next7', 'Upcoming'],
+  ['nodate', 'Someday'],
   ['deferred', 'Deferred'],
+  ['overdue', 'Overdue'],
+  ['recurring', 'Repeating'],
+  ['all', 'All open'],
 ];
 
 export function filterTodayTasks(tasks: Task[], tab: TodayTab, today: string): Task[] {
@@ -38,7 +39,7 @@ export function applySavedViewToToday(
   setSort: (s: SortKey) => void,
   setFlaggedOnly: (b: boolean) => void,
 ): void {
-  const validTabs = TABS.map(([k]) => k);
+  const validTabs = SCOPES.map(([k]) => k);
   setTab((validTabs.includes(view.tab as TodayTab) ? view.tab as TodayTab : 'today'));
   setCatFilter(view.cat ?? null);
   const validSorts: SortKey[] = ['due', 'priority', 'newest', 'oldest', 'category', 'title', 'manual'];
@@ -46,14 +47,31 @@ export function applySavedViewToToday(
   setFlaggedOnly(!!view.flaggedOnly);
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function dayChip(iso: string): { dow: string; num: string } {
+  const d = new Date(`${iso}T00:00:00.000Z`);
+  return { dow: DOW[d.getUTCDay()], num: String(d.getUTCDate()) };
+}
+
+function longDay(iso: string): string {
+  const d = new Date(`${iso}T00:00:00.000Z`);
+  return `${DOW[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+}
+
 export function Today({
   viewRequest,
   onSaveView,
   focusTask,
+  onRecorded,
+  onOpenTask,
 }: {
-  viewRequest: { view: SavedView; nonce: number } | null;
-  onSaveView: (view: SavedView) => void;
+  viewRequest?: { view: SavedView; nonce: number } | null;
+  onSaveView?: (view: SavedView) => void;
   focusTask?: { id: number; nonce: number } | null;
+  onRecorded?: (task: Task) => void;
+  onOpenTask?: (id: number) => void;
 }) {
   const { timezone } = useUser();
   const qc = useQueryClient();
@@ -62,12 +80,14 @@ export function Today({
   const [catFilter, setCatFilter] = useState<number | null>(null);
   const [flaggedOnly, setFlaggedOnly] = useState(false);
   const [openId, setOpenId] = useState<number | null>(null);
-  const [saveOpen, setSaveOpen] = useState(false);
-  const [saveName, setSaveName] = useState('');
-  const [saveError, setSaveError] = useState('');
+  const [menu, setMenu] = useState<{ task: Task; x: number; y: number } | null>(null);
+  const [daySel, setDaySel] = useState<string | null>(null);
+  const [weekOffset, setWeekOffset] = useState(0);
 
   const all = useQuery({ queryKey: ['tasks', 'all'], queryFn: () => api.listTasks('all').then((r) => r.tasks) });
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => api.listCategories().then((r) => r.categories) });
+  const settings = useQuery({ queryKey: ['settings'], queryFn: () => api.getSettings().then((r) => r.settings) });
+  const weekStart = typeof settings.data?.week_start === 'number' ? settings.data.week_start : 6;
 
   const complete = useCompleteTask();
   const defer = useDeferTask();
@@ -82,17 +102,31 @@ export function Today({
     applySavedViewToToday(viewRequest.view, setTab, setCatFilter, setSort, setFlaggedOnly);
   }, [viewRequest]);
 
-  const tasks = useMemo(() => {
-    const today = todayInZone(new Date(), timezone);
-    const allTasks = (all.data ?? []).filter((t) => t.status === 'open' || t.status === 'deferred');
-    let filtered = filterTodayTasks(allTasks, tab, today);
+  const today = todayInZone(new Date(), timezone);
+
+  // A week strip that starts on the account's week_start, not on Sunday.
+  const week = useMemo(() => {
+    const todayDow = new Date(`${today}T00:00:00.000Z`).getUTCDay();
+    const sinceStart = (todayDow - weekStart + 7) % 7;
+    const start = addDaysInZone(today, sinceStart * -1 + weekOffset * 7);
+    return Array.from({ length: 7 }, (_, i) => addDaysInZone(start, i));
+  }, [today, weekOffset, weekStart]);
+
+  const openTasks = useMemo(
+    () => (all.data ?? []).filter((t) => t.status === 'open' || t.status === 'deferred'),
+    [all.data],
+  );
+
+  const scoped = useMemo(() => {
+    let filtered = filterTodayTasks(openTasks, tab, daySel ?? today);
     if (flaggedOnly) filtered = filtered.filter((t) => t.priority === 'flag');
     if (catFilter) filtered = filtered.filter((t) => t.category_id === catFilter);
-    const sorted = [...filtered];
-    const catName = (t: Task) => {
-      const n = (categories.data ?? []).find((c) => c.id === t.category_id)?.name ?? '';
-      return n;
-    };
+    return filtered;
+  }, [openTasks, tab, flaggedOnly, catFilter, daySel, today]);
+
+  const tasks = useMemo(() => {
+    const catName = (t: Task) => (categories.data ?? []).find((c) => c.id === t.category_id)?.name ?? '';
+    const sorted = [...scoped];
     if (sort === 'due')
       sorted.sort((a, b) => {
         const fa = a.priority === 'flag' ? 0 : 1;
@@ -108,10 +142,27 @@ export function Today({
     if (sort === 'title') sorted.sort((a, b) => a.title.localeCompare(b.title));
     if (sort === 'manual') sorted.sort((a, b) => a.seq - b.seq);
     return sorted;
-  }, [all.data, tab, sort, catFilter, flaggedOnly, categories.data, timezone]);
+  }, [scoped, sort, categories.data]);
+
+  const totals = useMemo(() => {
+    const m = new Map<string, { open: number; done: number }>();
+    const add = (iso: string, key: 'open' | 'done') => {
+      const row = m.get(iso) ?? { open: 0, done: 0 };
+      row[key] += 1;
+      m.set(iso, row);
+    };
+    for (const t of all.data ?? []) {
+      if (t.status === 'done') {
+        if (t.completed_at) add(t.completed_at.slice(0, 10), 'done');
+      } else if (t.status === 'open' && t.due_at) {
+        add(t.due_at, 'open');
+      }
+    }
+    return m;
+  }, [all.data]);
 
   const grouped = useMemo(() => {
-    const today = todayInZone(new Date(), timezone);
+    const anchor = daySel ?? today;
     if (sort === 'priority') {
       const flag = tasks.filter((t) => t.priority === 'flag');
       const rest = tasks.filter((t) => t.priority !== 'flag');
@@ -120,123 +171,202 @@ export function Today({
       if (rest.length) groups.push({ key: 'rest', name: 'Everything else', items: rest });
       return groups;
     }
-    if (sort !== 'due') return tasks.length ? [{ key: 'flat', name: '', items: tasks }] : [];
-    const over = tasks.filter((t) => !!t.due_at && t.due_at < today);
-    const due = tasks.filter((t) => t.due_at === today);
-    const later = tasks.filter((t) => !!t.due_at && t.due_at > today);
+    if (sort !== 'due') {
+      return tasks.length ? [{ key: 'flat', name: tab === 'today' ? 'Today' : SCOPES.find(([k]) => k === tab)?.[1] ?? 'Tasks', items: tasks }] : [];
+    }
+    const over = tasks.filter((t) => !!t.due_at && t.due_at < anchor);
+    const due = tasks.filter((t) => t.due_at === anchor);
+    const later = tasks.filter((t) => !!t.due_at && t.due_at > anchor);
     const none = tasks.filter((t) => !t.due_at);
     const groups: { key: string; name: string; items: Task[]; over?: boolean }[] = [];
     if (over.length) groups.push({ key: 'over', name: 'Overdue', items: over, over: true });
-    if (due.length) groups.push({ key: 'today', name: 'Today', items: due });
-    if (later.length) groups.push({ key: 'later', name: 'Coming up', items: later });
-    if (none.length) groups.push({ key: 'none', name: 'No date', items: none });
+    if (due.length) groups.push({ key: 'today', name: daySel ? longDay(daySel) : 'Today', items: due });
+    if (later.length) groups.push({ key: 'later', name: 'Upcoming', items: later });
+    if (none.length) groups.push({ key: 'none', name: 'Someday', items: none });
     return groups;
-  }, [tasks, sort, timezone]);
+  }, [tasks, sort, daySel, today, tab]);
 
   const catMap = useMemo(() => new Map((categories.data ?? []).map((c) => [c.id, c])), [categories.data]);
   const openTask = openId ? (all.data ?? []).find((t) => t.id === openId) ?? null : null;
 
-  // Opened from a reminder notification: jump straight to that task.
   useEffect(() => {
     if (focusTask && Number.isFinite(focusTask.id)) setOpenId(focusTask.id);
   }, [focusTask?.id, focusTask?.nonce]);
 
-  const handleTab = (t: TodayTab) => {
-    setTab(t);
-    setFlaggedOnly(false);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    window.addEventListener('click', close);
+    window.addEventListener('scroll', close, true);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('scroll', close, true);
+    };
+  }, [menu]);
+
+  const record = (task: Task) => {
+    complete.mutate(task.id);
+    onRecorded?.(task);
   };
 
-  const doSaveView = () => {
-    const name = saveName.trim();
-    if (!name) {
-      setSaveError('Give the view a name.');
-      return;
-    }
-    onSaveView({ name, tab, cat: catFilter, sort, flaggedOnly });
-    setSaveOpen(false);
-    setSaveName('');
-    setSaveError('');
-  };
+  const visibleCategories = (categories.data ?? []).filter((c) => !c.archived);
 
   return (
     <div>
-      <div className="toolbar">
-        <div className="seg" role="tablist" aria-label="Scopes">
-          {TABS.map(([k, label]) => (
-            <button key={k} aria-selected={tab === k} onClick={() => handleTab(k)}>{label}</button>
-          ))}
-        </div>
-        <div className="spacer" />
-        <button className="btn ghost sm" onClick={() => setSaveOpen(true)}>Save view</button>
-        <select className="sel" aria-label="Sort" value={sort} onChange={(e) => setSort(e.target.value as SortKey)}>
-          <option value="due">Sort: due date</option>
-          <option value="priority">Sort: priority</option>
-          <option value="newest">Sort: newest</option>
-          <option value="oldest">Sort: oldest</option>
-          <option value="category">Sort: category</option>
-          <option value="title">Sort: A–Z</option>
-          <option value="manual">Sort: manual</option>
+      <div className="chiprow" role="tablist" aria-label="Scope">
+        {SCOPES.map(([k, label]) => {
+          const n = filterTodayTasks(openTasks, k, daySel ?? today).length;
+          return (
+            <button
+              key={k}
+              role="tab"
+              aria-selected={tab === k}
+              aria-pressed={tab === k}
+              className="chip"
+              onClick={() => { setTab(k); setFlaggedOnly(false); }}
+            >
+              {label} <span className="n">{n}</span>
+            </button>
+          );
+        })}
+        <span className="spacer" />
+        <button className="chip" aria-pressed={flaggedOnly} onClick={() => setFlaggedOnly((v) => !v)}>
+          ⚑ Flagged
+        </button>
+      </div>
+
+      <div className="chiprow" aria-label="Categories">
+        <button className="chip" aria-pressed={catFilter === null} onClick={() => setCatFilter(null)}>All</button>
+        {visibleCategories.map((c) => (
+          <button
+            key={c.id}
+            className="chip dot"
+            aria-pressed={catFilter === c.id}
+            onClick={() => setCatFilter(catFilter === c.id ? null : c.id)}
+          >
+            <span className="cdot" style={{ width: 7, height: 7, borderRadius: '50%', background: c.color }} />
+            {c.name}
+          </button>
+        ))}
+        <span className="spacer" />
+        <select
+          aria-label="Sort"
+          className="mono"
+          value={sort}
+          onChange={(e) => setSort(e.target.value as SortKey)}
+          style={{ border: '1px solid var(--line)', borderRadius: 999, background: 'var(--bg2)', color: 'var(--dim)', fontSize: 11, padding: '6px 8px' }}
+        >
+          <option value="due">sort · due</option>
+          <option value="priority">sort · priority</option>
+          <option value="newest">sort · newest</option>
+          <option value="oldest">sort · oldest</option>
+          <option value="category">sort · category</option>
+          <option value="title">sort · title</option>
+          <option value="manual">sort · manual</option>
         </select>
       </div>
 
-      <div className="toolbar" style={{ marginTop: 0 }}>
-        <div className="chips">
-          <button className="chip" aria-pressed={catFilter === null} onClick={() => setCatFilter(null)}>All</button>
-          {(categories.data ?? []).filter((c) => !c.archived).map((c) => (
-            <button key={c.id} className="chip" aria-pressed={catFilter === c.id} onClick={() => setCatFilter(catFilter === c.id ? null : c.id)}>
-              <span className="cat-dot" style={{ background: c.color }} />{c.name}
+      <div className="weekstrip" aria-label="Week">
+        <button className="icon-btn" aria-label="Previous week" onClick={() => setWeekOffset((w) => w - 1)}>
+          <IconChevronDown style={{ transform: 'rotate(90deg)' }} />
+        </button>
+        {week.map((iso) => {
+          const chip = dayChip(iso);
+          const counts = totals.get(iso);
+          return (
+            <button
+              key={iso}
+              className={`wday${iso === today ? ' today' : ''}${daySel === iso ? ' sel' : ''}`}
+              onClick={() => setDaySel(daySel === iso ? null : iso)}
+              aria-pressed={daySel === iso}
+              aria-label={longDay(iso)}
+            >
+              <span className="d">{chip.dow.slice(0, 2)}</span>
+              <span className="n">{chip.num}</span>
+              <span className="dot" style={{ background: counts?.open ? 'var(--warn)' : counts?.done ? 'var(--accent)' : 'transparent' }} />
             </button>
-          ))}
-        </div>
-        <div className="spacer" />
-        <span className="mono today-count">{tasks.length} open</span>
+          );
+        })}
+        <button className="icon-btn" aria-label="Next week" onClick={() => setWeekOffset((w) => w + 1)}>
+          <IconChevronDown style={{ transform: 'rotate(-90deg)' }} />
+        </button>
+        <button className="daypick" onClick={() => setDaySel(null)} title="Back to today">
+          <IconCalendar />
+          <b>{daySel ? longDay(daySel) : 'All of today'}</b>
+        </button>
       </div>
 
-      {flaggedOnly && (
-        <div className="bulk">
-          <span className="mono">Flagged view applied</span>
-          <div className="spacer" />
-          <button className="btn ghost sm" onClick={() => setFlaggedOnly(false)}>Clear</button>
-        </div>
-      )}
-
-      {all.isLoading && <p aria-busy="true">Loading your ledger…</p>}
-      {all.isError && (
-        <div className="empty">
-          Could not load tasks. <button className="btn" onClick={() => void all.refetch()}>Retry</button>
-        </div>
-      )}
-      {!all.isLoading && !all.isError && tasks.length === 0 && (
-        <div className="empty">
-          <b>Nothing here yet.</b>
-          <p>Capture your first task above — type it in plain words and DoneLog keeps the proof, not the clutter.</p>
-        </div>
-      )}
-
-      {grouped.map((g) => (
-        <div className="group" key={g.key}>
-          {g.name && (
-            <div className={`group-h${g.over ? ' over' : ''}`}>
-              <span>{g.name} · {g.items.length}</span>
-              <span className="rule" />
+      {all.isLoading && (
+        <div className="list" aria-busy="true">
+          {[0, 1, 2].map((i) => (
+            <div className="skel" key={i}>
+              <span className="c shimmer" />
+              <span className="l shimmer" />
+              <span className="l s shimmer" />
             </div>
-          )}
-          <div className="list">
-            {g.items.map((t) => (
-              <TaskRow
-                key={t.id}
-                task={t}
-                cat={t.category_id ? catMap.get(t.category_id) : undefined}
-                onOpen={() => setOpenId(t.id)}
-                onComplete={() => complete.mutate(t.id)}
-                onDefer={(until) => defer.mutate({ id: t.id, until })}
-              />
-            ))}
+          ))}
+        </div>
+      )}
+
+      {all.isError && (
+        <div className="errcard" role="alert">
+          <div className="eic">!</div>
+          <h3>Could not load your ledger</h3>
+          <p>The server did not answer. Your changes stay queued and sync when it is back.</p>
+          <div className="eb">
+            <button onClick={() => void all.refetch()}>Try again</button>
           </div>
         </div>
-      ))}
+      )}
 
-      {openTask && (
+      {!all.isLoading && !all.isError && tasks.length === 0 && (
+        <div className="empty">
+          <div className="stamp"><IconInbox /></div>
+          <h3>{tab === 'today' ? 'Nothing due. Good.' : 'Empty for now'}</h3>
+          <p>
+            {catFilter || flaggedOnly
+              ? 'No task matches this filter. Clear it to see the rest of the ledger.'
+              : 'Capture the next thing in plain words above. DoneLog keeps the proof, not the clutter.'}
+          </p>
+          {(catFilter || flaggedOnly) && (
+            <button className="btn sm" style={{ marginTop: 14 }} onClick={() => { setCatFilter(null); setFlaggedOnly(false); }}>
+              Clear filters
+            </button>
+          )}
+        </div>
+      )}
+
+      {grouped.map((g) => {
+        const anchor = daySel ?? today;
+        const done = g.key === 'today' ? totals.get(anchor)?.done ?? 0 : 0;
+        const total = g.items.length + done;
+        const pct = total ? Math.round((done / total) * 100) : 0;
+        return (
+          <div key={g.key}>
+            <div className={`grouph${g.over ? ' over' : ''}`}>
+              <span className="name">
+                {g.name} · <b>{done} of {total}</b>
+              </span>
+              <span className="line"><i style={{ width: `${pct}%` }} /></span>
+            </div>
+            <div className="list">
+              {g.items.map((t) => (
+                <TaskRow
+                  key={t.id}
+                  task={t}
+                  cat={t.category_id ? catMap.get(t.category_id) : undefined}
+                  onOpen={() => (onOpenTask ? onOpenTask(t.id) : setOpenId(t.id))}
+                  onComplete={() => record(t)}
+                  onDefer={(until) => defer.mutate({ id: t.id, until })}
+                  onMore={({ x, y }) => setMenu({ task: t, x, y })}
+                />
+              ))}
+            </div>
+          </div>
+        );
+      })}
+
+      {!onOpenTask && openTask && (
         <TaskDrawer
           task={openTask}
           categories={categories.data ?? []}
@@ -251,32 +381,21 @@ export function Today({
         />
       )}
 
-      {saveOpen && (
-        <div className="drawer-scrim" onClick={() => setSaveOpen(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Save view">
-            <div className="m-h">
-              <h3>Save this view</h3>
-              <p>Recalls the current scope, category filter and sort. Saved in this browser.</p>
-            </div>
-            <div className="m-b">
-              <div className="field">
-                <label htmlFor="view-name">Name</label>
-                <input
-                  id="view-name"
-                  value={saveName}
-                  onChange={(e) => setSaveName(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') doSaveView(); }}
-                  placeholder="Money · this week"
-                  autoFocus
-                />
-              </div>
-              {saveError && <p className="err on">{saveError}</p>}
-            </div>
-            <div className="m-f">
-              <button className="btn ghost" onClick={() => setSaveOpen(false)}>Cancel</button>
-              <button className="btn primary" onClick={doSaveView}>Save view</button>
-            </div>
-          </div>
+      {menu && (
+        <div
+          className="ctxmenu"
+          role="menu"
+          style={{ left: Math.min(menu.x - 160, window.innerWidth - 210), top: Math.min(menu.y + 6, window.innerHeight - 220) }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button role="menuitem" onClick={() => { setMenu(null); setOpenId(menu.task.id); }}>Open details</button>
+          <button role="menuitem" onClick={() => { setMenu(null); record(menu.task); }}>Record as done</button>
+          <button role="menuitem" onClick={() => { setMenu(null); defer.mutate({ id: menu.task.id, until: addDaysInZone(today, 1) }); }}>
+            Defer to tomorrow
+          </button>
+          <button role="menuitem" onClick={() => { setMenu(null); defer.mutate({ id: menu.task.id, until: addDaysInZone(today, 7) }); }}>
+            Defer one week
+          </button>
         </div>
       )}
     </div>

@@ -34,35 +34,30 @@ const THEME_CARDS: [ThemeName, string, string][] = [
 
 function Card({ title, hint, children }: { title: string; hint: string; children: React.ReactNode }) {
   return (
-    <section style={{ background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 'var(--rad)', padding: 16 }}>
-      <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600, letterSpacing: '-.01em', fontFamily: 'var(--sans, var(--ui))' }}>{title}</h3>
-      <div className="mono" style={{ color: 'var(--faint)', fontSize: 11, marginBottom: 14, lineHeight: 1.5 }}>{hint}</div>
+    <section className="scard">
+      <h3>{title}</h3>
+      <div className="hint">{hint}</div>
       {children}
     </section>
   );
 }
 
 function Sect({ children }: { children: React.ReactNode }) {
-  return <div className="mono" style={{ margin: '22px 0 12px', fontSize: 9.5, letterSpacing: '.18em', textTransform: 'uppercase', color: 'var(--faint)' }}>{children}</div>;
+  return <div className="acc-l">{children}</div>;
 }
 
 function Switch({ on, label, onChange, disabled = false }: { on: boolean; label: string; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
     <button
+      type="button"
+      role="switch"
+      className="switch"
       disabled={disabled}
+      aria-checked={on}
       aria-pressed={on}
       aria-label={label}
       onClick={() => onChange(!on)}
-      style={{
-        width: 38, height: 22, borderRadius: 999, background: on ? 'var(--accent)' : 'var(--raise)',
-        border: '1px solid var(--line)', position: 'relative', flex: 'none', transition: '.18s', cursor: 'pointer', padding: 0,
-      }}
-    >
-      <span style={{
-        position: 'absolute', top: 2, left: on ? 18 : 2, width: 16, height: 16, borderRadius: '50%',
-        background: on ? 'var(--accent-ink)' : 'var(--faint)', transition: '.18s',
-      }} />
-    </button>
+    />
   );
 }
 
@@ -257,8 +252,10 @@ function LegacyOutboxRecovery({ qc, push }: { qc: ReturnType<typeof useQueryClie
   );
 }
 
-export function Settings({ onLogout }: { onLogout: (warning?: string, title?: string) => void }) {
-  const { state: themeState, setTheme, setAccent } = useTheme();
+export function Settings({ onLogout, onReset }: { onLogout: (warning?: string, title?: string) => void; onReset?: () => Promise<void> | void }) {
+  const { state: themeState, setTheme, setAccent, setRowStyle } = useTheme();
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
   const { timezone, setTimezone, clearUser } = useUser();
   const qc = useQueryClient();
   const { toasts, push } = useToasts();
@@ -509,8 +506,8 @@ export function Settings({ onLogout }: { onLogout: (warning?: string, title?: st
 
   return (
     <div>
-      <p style={{ fontFamily: 'var(--serif)', fontSize: 34, lineHeight: 1.1, letterSpacing: '-.02em', margin: '0 0 18px', maxWidth: 520 }}>
-        Make it <em style={{ color: 'var(--accent)', fontStyle: 'italic' }}>yours</em>, without a redeploy.
+      <p className="insight" style={{ paddingTop: 0 }}>
+        Everything below is <b>per account</b> and travels with you to every device. Appearance applies immediately; the server stays the source of truth.
       </p>
 
       {settings.isLoading && <p>Loading…</p>}
@@ -522,7 +519,7 @@ export function Settings({ onLogout }: { onLogout: (warning?: string, title?: st
 
       {server && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 12, alignItems: 'start' }} className="settings-grid">
-          <Card title="Surface theme" hint="persisted per user · applied live as CSS custom properties">
+          <Card title="Appearance" hint="persisted per user · applied live as CSS custom properties">
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 8 }}>
               {THEME_CARDS.map(([k, label, note]) => {
                 const t = THEMES[k];
@@ -571,8 +568,37 @@ export function Settings({ onLogout }: { onLogout: (warning?: string, title?: st
               ))}
             </div>
             <p style={{ margin: '12px 0 0', fontSize: 12, color: 'var(--faint)', lineHeight: 1.5 }}>
-              The accent drives only UI action colour — primary buttons, selected states, focus rings, active tabs. Category dots and chart series keep their own hues, so meaning never depends on the accent.
+              Your accent drives every action in every theme: primary buttons, selection, the record tick, progress fills and “recorded” marks. Category dots keep their own hues.
             </p>
+            <Sect>Task row style</Sect>
+            <div className="stylepick">
+              <button
+                type="button"
+                className="sty"
+                data-v="wash"
+                aria-pressed={(themeState.rowStyle ?? 'wash') === 'wash'}
+                onClick={() => { setRowStyle('wash'); void persist({ row_style: 'wash' } as any); }}
+              >
+                <span className="pv" style={{ ['--cc' as string]: '#5B7EA6' }}>
+                  <span className="pc" /><b />
+                </span>
+                <span className="sn">Wash</span>
+                <span className="sd">category tint · default</span>
+              </button>
+              <button
+                type="button"
+                className="sty"
+                data-v="ring"
+                aria-pressed={themeState.rowStyle === 'ring'}
+                onClick={() => { setRowStyle('ring'); void persist({ row_style: 'ring' } as any); }}
+              >
+                <span className="pv" style={{ ['--cc' as string]: '#5B7EA6' }}>
+                  <span className="pc" /><b />
+                </span>
+                <span className="sn">Ring</span>
+                <span className="sd">plain card · tinted tick</span>
+              </button>
+            </div>
             <Sect>Contrast · this combination</Sect>
             <div>
               {contrastRows(themeState.theme, themeState.accent, (categories.data ?? []).filter((c) => !c.archived).map((c) => ({ name: c.name, color: c.color }))).map((row) => {
@@ -770,6 +796,36 @@ export function Settings({ onLogout }: { onLogout: (warning?: string, title?: st
                   <button className="btn ghost" onClick={() => setConfirmLogout(false)}>Cancel</button>
                   <button className="btn logout-btn" onClick={() => void logout()}>Yes, log out</button>
                 </div>
+              </div>
+            )}
+            {onReset && (
+              <div className="dangerzone">
+                <b style={{ display: 'block', fontSize: 13.5, color: 'var(--danger)' }}>Reset local data</b>
+                <p>
+                  Clears this device’s cached tasks, queued changes, cached attachments and phone reminders, then reloads. Anything not yet synced is lost. Tasks and the record on the server are untouched.
+                </p>
+                {!confirmReset ? (
+                  <button className="btn danger" onClick={() => setConfirmReset(true)}>Reset local data…</button>
+                ) : (
+                  <div role="alertdialog" aria-label="Confirm reset local data">
+                    <p style={{ color: 'var(--danger)' }}>
+                      Reset this device now? Unsynced changes on this phone will be discarded. This cannot be undone here.
+                    </p>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button className="btn ghost" disabled={resetBusy} onClick={() => setConfirmReset(false)}>Cancel</button>
+                      <button
+                        className="btn danger"
+                        disabled={resetBusy}
+                        onClick={() => {
+                          setResetBusy(true);
+                          void Promise.resolve(onReset()).finally(() => setResetBusy(false));
+                        }}
+                      >
+                        {resetBusy ? 'Resetting…' : 'Yes, reset this device'}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </Card>

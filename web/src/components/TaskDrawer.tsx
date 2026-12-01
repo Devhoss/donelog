@@ -482,9 +482,8 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
 
   return (
     <>
-      <div className="drawer-scrim" onClick={onClose} />
       <aside
-        className={isMobile ? 'sheet' : 'drawer'}
+        className="panel on"
         aria-label="Task detail"
         role="dialog"
         aria-modal="true"
@@ -498,6 +497,9 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
           transition: dragY ? 'none' : 'transform .22s ease',
         }}
       >
+        <div className="grip" onTouchStart={onSheetTouchStart} onTouchMove={onSheetTouchMove} onTouchEnd={onSheetTouchEnd}>
+          <div className="bar" />
+        </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '16px 18px', borderBottom: '1px solid var(--line-soft)' }}>
           <span className="mono" style={{ fontSize: 10.5, letterSpacing: '.18em', textTransform: 'uppercase', color: 'var(--faint)' }}>
             T{task.id} · {task.status}
