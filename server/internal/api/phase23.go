@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"donelog/internal/store"
@@ -215,6 +216,14 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		patch.WeekStart = &ws
 	}
+	if v, ok := raw["row_style"]; ok {
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid row_style"})
+			return
+		}
+		patch.RowStyle = &s
+	}
 	if v, ok := raw["default_category_id"]; ok {
 		patch.DefaultCatSet = true
 		if string(v) == "null" {
@@ -286,6 +295,32 @@ func (a *API) review(w http.ResponseWriter, r *http.Request) {
 	}
 	rangeStr := r.URL.Query().Get("range")
 	res, err := a.Store.Review(user.ID, rangeStr, time.Now())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// reviewDays serves the heatmap series: real per-day recorded counts inside the
+// user's ledger timezone. Additive; no existing endpoint changes.
+func (a *API) reviewDays(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	q := r.URL.Query()
+	weeks := store.ReviewDaysDefaultWeeks
+	if raw := q.Get("weeks"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > store.ReviewDaysMaxWeeks {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid weeks"})
+			return
+		}
+		weeks = n
+	}
+	res, err := a.Store.ReviewDays(user.ID, q.Get("from"), q.Get("to"), weeks, time.Now())
 	if err != nil {
 		writeErr(w, err)
 		return

@@ -215,6 +215,7 @@ func TestLegacySettingsRowCopiedToOwner(t *testing.T) {
   tg_chat TEXT NOT NULL DEFAULT '',
   tg_connected INTEGER NOT NULL DEFAULT 0,
   tg_token TEXT,
+  row_style TEXT NOT NULL DEFAULT 'wash',
   seq INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL DEFAULT ''
 )`); err != nil {
@@ -231,6 +232,9 @@ FROM settings WHERE user_id IS NOT NULL`); err != nil {
 	}
 	if got1.Theme != "charcoal" || got1.Accent != "purple" || !got1.TgConnected || got1.TgChat != "777" || got1.TgToken == nil || *got1.TgToken != "legacy-tok" {
 		t.Fatalf("owner copy wrong: %+v", got1)
+	}
+	if got1.RowStyle != "wash" {
+		t.Fatalf("legacy settings rows must default to the wash row style, got %q", got1.RowStyle)
 	}
 	got2, err := st.GetSettings(2)
 	if err != nil {

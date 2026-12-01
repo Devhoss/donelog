@@ -350,14 +350,28 @@ A second account always starts from the defaults
 `remind_default=true`, `week_start=6` (Saturday, 0=Sunday)) and its writes
 never touch another user's row.
 
-`GET /api/settings` → `200 {"settings":{"theme","accent","digest_on","digest_time","remind_default","week_start","default_category_id","tg_bot","tg_chat","tg_connected","seq"}}`. The Telegram bot token is write-only and is **never** returned, logged, or included in any response or export.
+`GET /api/settings` → `200 {"settings":{"theme","accent","digest_on","digest_time","remind_default","phone_reminders","week_start","row_style","default_category_id","tg_bot","tg_chat","tg_connected","seq"}}`. The Telegram bot token is write-only and is **never** returned, logged, or included in any response or export.
 
-- `PUT /api/settings` partial `{theme?,accent?,digest_on?,digest_time?,remind_default?,week_start?,default_category_id?}` → `200 {"settings":...}`. Enums: `theme: near-black|charcoal|paper`, `accent: white|blue|green|pink|orange|purple|cyan|yellow|indigo`, `week_start: 0-6 int or saturday|sunday|monday|...` (normalized to int), `digest_time: HH:MM`. Invalid values → `400`. `default_category_id: null` clears the default.
+- `PUT /api/settings` partial `{theme?,accent?,digest_on?,digest_time?,remind_default?,week_start?,row_style?,default_category_id?}` → `200 {"settings":...}`. Enums: `theme: near-black|charcoal|paper`,
+  `accent: white|blue|green|pink|orange|purple|cyan|yellow|indigo`,
+  `row_style: wash|ring` (default `wash`; migration `012_row_style.sql` adds
+  `user_settings.row_style`, so an older database keeps every existing row and
+  gains the default — additive, no client dependency), `week_start: 0-6 int or saturday|sunday|monday|...` (normalized to int), `digest_time: HH:MM`. Invalid values → `400`. `default_category_id: null` clears the default.
 - `POST /api/settings/telegram/connect` `{token, chat_id}` — calls Telegram `getMe` (custom HTTP client, base URL overridable via `DONELOG_TELEGRAM_API_BASE`) then sends a test message. On success stores the token, `tg_bot` (`@username`), `tg_chat`, `tg_connected=true` **on the session user's own row**, bumps `seq`, returns `200 {"settings":...}` (no token). Each user pairs their own bot/chat. On any Telegram failure → `502 {"error": ...}` and **nothing is stored**.
 - `POST /api/settings/telegram/disconnect` → clears the session user's token and sets their `tg_connected=false`, bumps `seq`, returns `200 {"settings":...}`. Other users' pairings are unaffected.
 
 ### Review (SQL aggregates — the session user's ledger only)
 
+- `GET /api/review/days?weeks=12` or `?from=YYYY-MM-DD&to=YYYY-MM-DD` →
+  `200 {"from","to","timezone","days":[{"date","done","abandoned","skipped","items":[{"id","title"}]}]}`.
+  Additive: the per-day series behind the Review heatmap. Days are bucketed in
+  the ledger timezone with the **same** `completed_at`/`abandoned_at`
+  boundaries as `monthly` and the Review KPIs, so the day cells of a calendar
+  month add up to that month's bar. Only days with activity are returned, in
+  ascending date order; `weeks` defaults to `12` and must be `1..53`; explicit
+  `from`/`to` are inclusive, must be given together, and may span at most 53
+  weeks. `items` holds at most the 3 newest **done** rows of that day (ids and
+  titles) for the tooltip. Range violations and malformed values → `400`.
 - `GET /api/review?range=week|month|year|all` (default `month`, ledger-timezone boundaries) → `200 {"range","done","abandoned","skipped","still_open","overdue","completion_rate","by_category","monthly","longest_open","abandoned_list"}`. `done`/`abandoned`/`skipped` count tasks closed inside the range (`all` = lifetime); `still_open`/`overdue` are current (`overdue` = open/deferred with `due_at < today`). `completion_rate = done/(done+abandoned)` (`0` when denominator is 0). `monthly` is 12 `{month:YYYY-MM, done}` entries, oldest first, done counts per calendar month. `longest_open` is the 5 oldest open/deferred tasks with `days_open` in whole days in the ledger timezone. `abandoned_list` contains `{id,title,reason,abandoned_at}` inside the range. Invalid range → `400`.
 
 ### Export
