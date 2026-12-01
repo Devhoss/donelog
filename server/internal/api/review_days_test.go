@@ -278,3 +278,116 @@ func TestReviewDaysEmptyLedgerReturnsEmptyArray(t *testing.T) {
 		t.Fatalf("empty ledger must serialise an empty array, got %s", body)
 	}
 }
+
+// Undo sends reopen. A record that was undone must leave Review, the heatmap
+// and the Ledger exactly as they were, while the activity trail keeps both the
+// completed and the reopened line so the history is honest.
+func TestReopenUndoesTheRecordEverywhere(t *testing.T) {
+	env := setup(t)
+	id := newTask(t, env, env.cookie, "undone record")
+
+	reviewDone := func() int {
+		t.Helper()
+		resp, err := env.do("GET", "/api/review?range=month", nil, env.cookie)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("review status %d", resp.StatusCode)
+		}
+		var out struct {
+			Done int `json:"done"`
+		}
+		if err := json.Unmarshal(mustReadBody(t, resp), &out); err != nil {
+			t.Fatalf("decode review: %v", err)
+		}
+		return out.Done
+	}
+	heatmapTotal := func() int {
+		t.Helper()
+		code, days := getReviewDays(t, env, env.cookie, "?weeks=53")
+		if code != 200 {
+			t.Fatalf("review days status %d", code)
+		}
+		total := 0
+		for _, d := range days.Days {
+			total += d.Done
+		}
+		return total
+	}
+	taskStatuses := func() map[string]int {
+		t.Helper()
+		resp, err := env.do("GET", "/api/tasks?view=all", nil, env.cookie)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out struct {
+			Tasks []struct {
+				Status string `json:"status"`
+			} `json:"tasks"`
+		}
+		if err := json.Unmarshal(mustReadBody(t, resp), &out); err != nil {
+			t.Fatalf("decode tasks: %v", err)
+		}
+		seen := map[string]int{}
+		for _, task := range out.Tasks {
+			seen[task.Status]++
+		}
+		return seen
+	}
+
+	completeTask(t, env, env.cookie, id)
+	if got := reviewDone(); got != 1 {
+		t.Fatalf("review done after recording = %d, want 1", got)
+	}
+	if got := heatmapTotal(); got != 1 {
+		t.Fatalf("heatmap total after recording = %d, want 1", got)
+	}
+	if got := taskStatuses()["done"]; got != 1 {
+		t.Fatalf("ledger done rows after recording = %d, want 1", got)
+	}
+
+	resp, err := env.do("POST", fmt.Sprintf("/api/tasks/%d/reopen", id), map[string]any{}, env.cookie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("reopen status %d", resp.StatusCode)
+	}
+
+	if got := reviewDone(); got != 0 {
+		t.Fatalf("review done after undo = %d, want 0", got)
+	}
+	if got := heatmapTotal(); got != 0 {
+		t.Fatalf("heatmap total after undo = %d, want 0", got)
+	}
+	statuses := taskStatuses()
+	if statuses["done"] != 0 || statuses["open"] != 1 {
+		t.Fatalf("ledger after undo = %v, want one open row and no done row", statuses)
+	}
+
+	changes, err := env.do("GET", "/api/changes?since=0", nil, env.cookie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer changes.Body.Close()
+	var trail struct {
+		Activity []struct {
+			Event string `json:"event"`
+		} `json:"activity"`
+	}
+	if err := json.Unmarshal(mustReadBody(t, changes), &trail); err != nil {
+		t.Fatalf("decode changes: %v", err)
+	}
+	var events []string
+	for _, line := range trail.Activity {
+		events = append(events, line.Event)
+	}
+	joined := strings.Join(events, ",")
+	if !strings.Contains(joined, "completed") || !strings.Contains(joined, "reopened") {
+		t.Fatalf("activity trail = %v, want completed then reopened", events)
+	}
+}
