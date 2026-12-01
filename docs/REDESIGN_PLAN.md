@@ -11,7 +11,8 @@ Sources read for this plan:
   `server/internal/api/api.go` (route table), `server/internal/db/migrations/*`,
   `server/internal/store/review.go`, `web/package.json`, `web/playwright.config.ts`,
   `web/e2e/app.spec.ts`, `web/android/app/build.gradle`, `web/android/gradle.properties`.
-- design: `E:\dev\donelog-redesign\04-responsive.html` (web source of truth),
+- design (the four single-file prototypes kept outside this repo):
+  `04-responsive.html` (web source of truth),
   `01-prototype.html` (phone source of truth), `02-design-system.html`
   (tokens, contrast, microcopy, Revision 2, Web app, Chart interactions,
   Parity with the current app), `03-rationale.html` (IA, gestures, motion,
