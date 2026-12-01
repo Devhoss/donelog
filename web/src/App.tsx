@@ -11,7 +11,7 @@ import { useUser } from './lib/user';
 import { Capture } from './components/Capture';
 import { SearchPalette } from './components/SearchPalette';
 import { ExportModal, Toasts, useToasts } from './components/ExportModal';
-import { Today } from './pages/Today';
+import { Today, VIEW_LABELS, type ViewKey } from './pages/Today';
 import { Ledger } from './pages/Ledger';
 import { TaskDrawer } from './components/TaskDrawer';
 import { cancelLocalReminders, initLocalNotifications, syncLocalReminders, takePendingOpenTask } from './lib/reminders';
@@ -25,7 +25,7 @@ import { addDaysInZone } from './lib/timezone';
 import type { Category, Task } from './lib/types';
 import {
   IconBell, IconChevronDown, IconClock, IconExport, IconKeyboard, IconLedger, IconMenu,
-  IconReview, IconSearch, IconSettings, IconToday, IconX,
+  IconReview, IconSearch, IconSettings, IconTag, IconToday, IconX,
 } from './components/icons';
 
 const Review = lazy(() => import('./pages/Review').then((m) => ({ default: m.Review })));
@@ -74,6 +74,10 @@ export function App() {
   const [exportOpen, setExportOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(true);
+  const [viewsOpen, setViewsOpen] = useState(true);
+  const [tagsOpen, setTagsOpen] = useState(true);
+  const [activeView, setActiveView] = useState<ViewKey | null>(null);
+  const [activeCat, setActiveCat] = useState<number | null>(null);
   const [openTaskId, setOpenTaskId] = useState<number | null>(null);
   const [focusTask, setFocusTask] = useState<{ id: number; nonce: number } | null>(null);
   const [undo, setUndo] = useState<{ id: number; title: string } | null>(null);
@@ -429,6 +433,17 @@ export function App() {
     return { cells, dueDates };
   }, [today, weekStart, tasks.data]);
 
+  const viewCounts = useMemo(() => {
+    const list = (tasks.data ?? []).filter((t) => t.status === 'open' || t.status === 'deferred');
+    return {
+      next7: list.filter((t) => !!t.due_at && t.due_at >= today && t.due_at <= addDaysInZone(today, 7)).length,
+      all: list.length,
+      recurring: list.filter((t) => t.recurrence !== 'none').length,
+      deferred: list.filter((t) => t.status === 'deferred').length,
+      flagged: list.filter((t) => t.priority === 'flag').length,
+    } satisfies Record<ViewKey, number>;
+  }, [tasks.data, today]);
+
   const upNext = useMemo(() => {
     const list = (tasks.data ?? [])
       .filter((t) => t.status === 'open' || t.status === 'deferred')
@@ -460,8 +475,21 @@ export function App() {
   const syncTone = !online ? 'off' : queued > 0 ? 'err' : 'ok';
   const syncText = !online ? `offline${queued ? ` · ${queued}` : ''}` : queued ? `${queued} queued` : 'synced';
 
+  const viewKeys: ViewKey[] = ['next7', 'all', 'recurring', 'deferred', 'flagged'];
+
   const nav = (v: View) => (
-    <button key={v} className={view === v ? 'sel' : ''} onClick={() => navigate(v)} aria-current={view === v}>
+    <button
+      key={v}
+      className={view === v ? 'sel' : ''}
+      onClick={() => {
+        if (v === 'today') {
+          setActiveView(null);
+          setActiveCat(null);
+        }
+        navigate(v);
+      }}
+      aria-current={view === v}
+    >
       {v === 'today' && <IconToday />}
       {v === 'ledger' && <IconLedger />}
       {v === 'review' && <IconReview />}
@@ -518,12 +546,41 @@ export function App() {
         </div>
       </div>
 
-      <div className="sb-head" style={{ cursor: 'default' }}>
-        <IconLedger /> Categories
+      <button className="sb-head" aria-expanded={viewsOpen} onClick={() => setViewsOpen((v) => !v)}>
+        <IconReview /> Views <IconChevronDown className="chev" />
+      </button>
+      <div className="sb-pane" hidden={!viewsOpen}>
+        {viewKeys.map((k) => (
+          <button
+            key={k}
+            className={view === 'today' && activeView === k ? 'sel' : ''}
+            aria-pressed={view === 'today' && activeView === k}
+            onClick={() => {
+              setActiveView(k);
+              setActiveCat(null);
+              navigate('today');
+            }}
+          >
+            {VIEW_LABELS[k]}
+            <span className="n">{viewCounts[k]}</span>
+          </button>
+        ))}
       </div>
-      <div className="sb-pane">
+
+      <button className="sb-head" aria-expanded={tagsOpen} onClick={() => setTagsOpen((v) => !v)}>
+        <IconTag /> Tags <IconChevronDown className="chev" />
+      </button>
+      <div className="sb-pane" hidden={!tagsOpen}>
         {(categories.data ?? []).filter((c) => !c.archived).map((c: Category) => (
-          <button key={c.id} onClick={() => navigate('today')}>
+          <button
+            key={c.id}
+            className={view === 'today' && activeCat === c.id ? 'sel' : ''}
+            aria-pressed={view === 'today' && activeCat === c.id}
+            onClick={() => {
+              setActiveCat(activeCat === c.id ? null : c.id);
+              navigate('today');
+            }}
+          >
             <span className="cdot" style={{ width: 7, height: 7, borderRadius: '50%', background: c.color }} />
             {c.name}
             <span className="n">{counts.catCounts.get(c.id) ?? 0}</span>
@@ -589,6 +646,10 @@ export function App() {
                 focusTask={focusTask}
                 onRecorded={showUndo}
                 onOpenTask={(id) => setOpenTaskId(id)}
+                activeView={activeView}
+                onViewChange={setActiveView}
+                activeCat={activeCat}
+                onCatChange={setActiveCat}
               />
             </>
           )}

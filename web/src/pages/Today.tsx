@@ -4,23 +4,39 @@ import { api } from '../lib/api';
 import { TaskRow, useCompleteTask, useDeferTask } from '../components/TaskRow';
 import { TaskDrawer } from '../components/TaskDrawer';
 import type { Task, Category } from '../lib/types';
-import type { SavedView } from '../lib/savedViews';
 import { useUser } from '../lib/user';
 import { addDaysInZone, todayInZone } from '../lib/timezone';
-import { IconCalendar, IconChevronDown, IconInbox } from '../components/icons';
+import { IconCalendar, IconChevronDown, IconInbox, IconX } from '../components/icons';
 
 export type TodayTab = 'today' | 'overdue' | 'next7' | 'all' | 'recurring' | 'nodate' | 'deferred';
 export type SortKey = 'due' | 'priority' | 'newest' | 'oldest' | 'category' | 'title' | 'manual';
 
-const SCOPES: [TodayTab, string][] = [
-  ['today', 'Due'],
-  ['next7', 'Upcoming'],
-  ['nodate', 'Someday'],
-  ['deferred', 'Deferred'],
-  ['overdue', 'Overdue'],
-  ['recurring', 'Repeating'],
-  ['all', 'All open'],
+/** The three scope chips the redesign shows. Overdue is a group inside Due. */
+export type Scope = 'due' | 'upcoming' | 'someday';
+/** The sidebar Views. Each one is an old predicate kept reachable by name. */
+export type ViewKey = 'next7' | 'all' | 'recurring' | 'deferred' | 'flagged';
+
+export const VIEW_LABELS: Record<ViewKey, string> = {
+  next7: 'Next 7 days',
+  all: 'All open',
+  recurring: 'Recurring',
+  deferred: 'Deferred',
+  flagged: 'Flagged',
+};
+
+const SCOPES: [Scope, string][] = [
+  ['due', 'Due'],
+  ['upcoming', 'Upcoming'],
+  ['someday', 'Someday'],
 ];
+
+const SCOPE_TAB: Record<Scope, TodayTab> = { due: 'today', upcoming: 'next7', someday: 'nodate' };
+const VIEW_TAB: Record<Exclude<ViewKey, 'flagged'>, TodayTab> = {
+  next7: 'next7',
+  all: 'all',
+  recurring: 'recurring',
+  deferred: 'deferred',
+};
 
 export function filterTodayTasks(tasks: Task[], tab: TodayTab, today: string): Task[] {
   if (tab === 'today') return tasks.filter((t) => !!t.due_at && t.due_at <= today);
@@ -32,14 +48,15 @@ export function filterTodayTasks(tasks: Task[], tab: TodayTab, today: string): T
   return tasks;
 }
 
-export function applySavedViewToToday(
-  view: SavedView,
+/** Kept for callers that still hand Today a saved view shape. */
+export function applyViewToToday(
+  view: { tab?: string; cat?: number | null; sort?: string; flaggedOnly?: boolean },
   setTab: (t: TodayTab) => void,
   setCatFilter: (c: number | null) => void,
   setSort: (s: SortKey) => void,
   setFlaggedOnly: (b: boolean) => void,
 ): void {
-  const validTabs = SCOPES.map(([k]) => k);
+  const validTabs: TodayTab[] = ['today', 'overdue', 'next7', 'all', 'recurring', 'nodate', 'deferred'];
   setTab((validTabs.includes(view.tab as TodayTab) ? view.tab as TodayTab : 'today'));
   setCatFilter(view.cat ?? null);
   const validSorts: SortKey[] = ['due', 'priority', 'newest', 'oldest', 'category', 'title', 'manual'];
@@ -61,28 +78,43 @@ function longDay(iso: string): string {
 }
 
 export function Today({
-  viewRequest,
-  onSaveView,
   focusTask,
   onRecorded,
   onOpenTask,
+  activeView = null,
+  onViewChange,
+  activeCat = null,
+  onCatChange,
 }: {
-  viewRequest?: { view: SavedView; nonce: number } | null;
-  onSaveView?: (view: SavedView) => void;
   focusTask?: { id: number; nonce: number } | null;
   onRecorded?: (task: Task) => void;
   onOpenTask?: (id: number) => void;
+  activeView?: ViewKey | null;
+  onViewChange?: (view: ViewKey | null) => void;
+  activeCat?: number | null;
+  onCatChange?: (cat: number | null) => void;
 }) {
   const { timezone } = useUser();
   const qc = useQueryClient();
-  const [tab, setTab] = useState<TodayTab>('today');
+  const [scope, setScope] = useState<Scope>('due');
+  const [localView, setLocalView] = useState<ViewKey | null>(null);
   const [sort, setSort] = useState<SortKey>('due');
-  const [catFilter, setCatFilter] = useState<number | null>(null);
-  const [flaggedOnly, setFlaggedOnly] = useState(false);
+  const [localCat, setLocalCat] = useState<number | null>(null);
   const [openId, setOpenId] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ task: Task; x: number; y: number } | null>(null);
   const [daySel, setDaySel] = useState<string | null>(null);
   const [weekOffset, setWeekOffset] = useState(0);
+
+  const view = activeView ?? localView;
+  const catFilter = activeCat ?? localCat;
+  const setCatFilter = (next: number | null) => {
+    setLocalCat(next);
+    onCatChange?.(next);
+  };
+  const setView = (next: ViewKey | null) => {
+    setLocalView(next);
+    onViewChange?.(next);
+  };
 
   const all = useQuery({ queryKey: ['tasks', 'all'], queryFn: () => api.listTasks('all').then((r) => r.tasks) });
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => api.listCategories().then((r) => r.categories) });
@@ -96,11 +128,6 @@ export function Today({
     void all.refetch();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    if (!viewRequest) return;
-    applySavedViewToToday(viewRequest.view, setTab, setCatFilter, setSort, setFlaggedOnly);
-  }, [viewRequest]);
 
   const today = todayInZone(new Date(), timezone);
 
@@ -117,16 +144,15 @@ export function Today({
     [all.data],
   );
 
-  const scoped = useMemo(() => {
-    let filtered = filterTodayTasks(openTasks, tab, daySel ?? today);
-    if (flaggedOnly) filtered = filtered.filter((t) => t.priority === 'flag');
-    if (catFilter) filtered = filtered.filter((t) => t.category_id === catFilter);
-    return filtered;
-  }, [openTasks, tab, flaggedOnly, catFilter, daySel, today]);
+  const effectiveTab: TodayTab = view ? (view === 'flagged' ? 'all' : VIEW_TAB[view]) : SCOPE_TAB[scope];
+  const flaggedOnly = view === 'flagged';
 
   const tasks = useMemo(() => {
+    let filtered = filterTodayTasks(openTasks, effectiveTab, daySel ?? today);
+    if (flaggedOnly) filtered = filtered.filter((t) => t.priority === 'flag');
+    if (catFilter) filtered = filtered.filter((t) => t.category_id === catFilter);
     const catName = (t: Task) => (categories.data ?? []).find((c) => c.id === t.category_id)?.name ?? '';
-    const sorted = [...scoped];
+    const sorted = [...filtered];
     if (sort === 'due')
       sorted.sort((a, b) => {
         const fa = a.priority === 'flag' ? 0 : 1;
@@ -142,7 +168,7 @@ export function Today({
     if (sort === 'title') sorted.sort((a, b) => a.title.localeCompare(b.title));
     if (sort === 'manual') sorted.sort((a, b) => a.seq - b.seq);
     return sorted;
-  }, [scoped, sort, categories.data]);
+  }, [openTasks, effectiveTab, flaggedOnly, catFilter, sort, categories.data, daySel, today]);
 
   const totals = useMemo(() => {
     const m = new Map<string, { open: number; done: number }>();
@@ -172,7 +198,8 @@ export function Today({
       return groups;
     }
     if (sort !== 'due') {
-      return tasks.length ? [{ key: 'flat', name: tab === 'today' ? 'Today' : SCOPES.find(([k]) => k === tab)?.[1] ?? 'Tasks', items: tasks }] : [];
+      const name = view ? VIEW_LABELS[view] : SCOPES.find(([k]) => k === scope)?.[1] ?? 'Tasks';
+      return tasks.length ? [{ key: 'flat', name, items: tasks }] : [];
     }
     const over = tasks.filter((t) => !!t.due_at && t.due_at < anchor);
     const due = tasks.filter((t) => t.due_at === anchor);
@@ -184,7 +211,7 @@ export function Today({
     if (later.length) groups.push({ key: 'later', name: 'Upcoming', items: later });
     if (none.length) groups.push({ key: 'none', name: 'Someday', items: none });
     return groups;
-  }, [tasks, sort, daySel, today, tab]);
+  }, [tasks, sort, daySel, today, scope, view]);
 
   const catMap = useMemo(() => new Map((categories.data ?? []).map((c) => [c.id, c])), [categories.data]);
   const openTask = openId ? (all.data ?? []).find((t) => t.id === openId) ?? null : null;
@@ -210,27 +237,30 @@ export function Today({
   };
 
   const visibleCategories = (categories.data ?? []).filter((c) => !c.archived);
+  const scopeCount = (s: Scope) => filterTodayTasks(openTasks, SCOPE_TAB[s], daySel ?? today).length;
 
   return (
     <div>
       <div className="chiprow" role="tablist" aria-label="Scope">
-        {SCOPES.map(([k, label]) => {
-          const n = filterTodayTasks(openTasks, k, daySel ?? today).length;
-          return (
-            <button
-              key={k}
-              role="tab"
-              aria-selected={tab === k}
-              aria-pressed={tab === k}
-              className="chip"
-              onClick={() => { setTab(k); setFlaggedOnly(false); }}
-            >
-              {label} <span className="n">{n}</span>
-            </button>
-          );
-        })}
+        {SCOPES.map(([k, label]) => (
+          <button
+            key={k}
+            role="tab"
+            aria-selected={!view && scope === k}
+            aria-pressed={!view && scope === k}
+            className="chip"
+            onClick={() => { setScope(k); setView(null); }}
+          >
+            {label} <span className="n">{scopeCount(k)}</span>
+          </button>
+        ))}
+        {view && (
+          <button className="chip" aria-pressed onClick={() => setView(null)} title={`Clear ${VIEW_LABELS[view]}`}>
+            {VIEW_LABELS[view]} <span className="x">×</span>
+          </button>
+        )}
         <span className="spacer" />
-        <button className="chip" aria-pressed={flaggedOnly} onClick={() => setFlaggedOnly((v) => !v)}>
+        <button className="chip" aria-pressed={flaggedOnly} onClick={() => setView(flaggedOnly ? null : 'flagged')}>
           ⚑ Flagged
         </button>
       </div>
@@ -322,15 +352,17 @@ export function Today({
       {!all.isLoading && !all.isError && tasks.length === 0 && (
         <div className="empty">
           <div className="stamp"><IconInbox /></div>
-          <h3>{tab === 'today' ? 'Nothing due. Good.' : 'Empty for now'}</h3>
+          <h3>
+            {view === 'flagged' ? 'Nothing flagged' : effectiveTab === 'today' ? 'Nothing due. Good.' : 'Empty for now'}
+          </h3>
           <p>
-            {catFilter || flaggedOnly
-              ? 'No task matches this filter. Clear it to see the rest of the ledger.'
+            {view || catFilter
+              ? `No task matches ${view ? VIEW_LABELS[view] : 'this filter'}. Clear it to see the rest of the ledger.`
               : 'Capture the next thing in plain words above. DoneLog keeps the proof, not the clutter.'}
           </p>
-          {(catFilter || flaggedOnly) && (
-            <button className="btn sm" style={{ marginTop: 14 }} onClick={() => { setCatFilter(null); setFlaggedOnly(false); }}>
-              Clear filters
+          {(view || catFilter) && (
+            <button className="btn sm" style={{ marginTop: 14 }} onClick={() => { setView(null); setCatFilter(null); }}>
+              Clear filters <IconX width={12} height={12} />
             </button>
           )}
         </div>
@@ -388,7 +420,7 @@ export function Today({
           style={{ left: Math.min(menu.x - 160, window.innerWidth - 210), top: Math.min(menu.y + 6, window.innerHeight - 220) }}
           onClick={(e) => e.stopPropagation()}
         >
-          <button role="menuitem" onClick={() => { setMenu(null); setOpenId(menu.task.id); }}>Open details</button>
+          <button role="menuitem" onClick={() => { setMenu(null); onOpenTask ? onOpenTask(menu.task.id) : setOpenId(menu.task.id); }}>Open details</button>
           <button role="menuitem" onClick={() => { setMenu(null); record(menu.task); }}>Record as done</button>
           <button role="menuitem" onClick={() => { setMenu(null); defer.mutate({ id: menu.task.id, until: addDaysInZone(today, 1) }); }}>
             Defer to tomorrow

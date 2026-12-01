@@ -50,7 +50,7 @@ describe('Today account-zone filtering', () => {
       const html = renderToStaticMarkup(createElement(
         QueryClientProvider,
         { client },
-        createElement(TodayPage.Today, { viewRequest: null, onSaveView: () => undefined }),
+        createElement(TodayPage.Today, {}),
       ));
 
       expect(html).toContain('account today');

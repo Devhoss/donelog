@@ -22,11 +22,18 @@ async function signUp(page: Page) {
   return user;
 }
 
-async function accountHeaders(page: Page): Promise<Record<string, string>> {
-  const response = await page.request.get('/api/auth-state');
+async function accountHeaders(page: Page): Promise<Record<string, string>> {  const response = await page.request.get('/api/auth-state');
   expect(response.status()).toBe(200);
   const state = await response.json();
   return { 'X-Donelog-Account-ID': String(state.user.id) };
+}
+
+/** The design puts the Views (All open, Next 7 days, …) in the sidebar, so on a phone the menu opens first. */
+async function showAllOpen(page: Page): Promise<void> {
+  const width = page.viewportSize()?.width ?? 1280;
+  if (width < 900) await page.getByRole('button', { name: 'Open menu' }).click();
+  await page.getByRole('button', { name: /^All open/ }).first().click();
+  await expect(page.locator('.chip', { hasText: 'All open' })).toBeVisible();
 }
 
 async function seedLegacyOutbox(page: Page): Promise<void> {
@@ -82,7 +89,7 @@ test('signup and capture persist a server task', async ({ page }) => {
   const title = `Browser task ${Date.now()}`;
 
   await capture(page, title);
-  await page.getByRole('tab', { name: /All open/ }).click();
+  await showAllOpen(page);
 
   await expect(listedTask(page, title)).toBeVisible();
   const me = await page.request.get('/api/me', { headers: await accountHeaders(page) });
@@ -94,7 +101,7 @@ test('web attachment downloads send the verified account header', async ({ page 
   await signUp(page);
   const title = `Attachment task ${Date.now()}`;
   await capture(page, title);
-  await page.getByRole('tab', { name: /All open/ }).click();
+  await showAllOpen(page);
   await listedTask(page, title).click();
   await page.locator('#f-attachment').setInputFiles({
     name: 'account-download.txt',
@@ -206,7 +213,7 @@ test('Reset clears local state without deleting the server task', async ({ page 
   await page.getByRole('button', { name: 'Reset local data…', exact: true }).click();
   await page.getByRole('button', { name: 'Yes, reset this device', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Quick add' })).toBeVisible({ timeout: 20_000 });
-  await page.getByRole('tab', { name: /All open/ }).click();
+  await showAllOpen(page);
 
   await expect(listedTask(page, title)).toBeVisible();
 });
@@ -239,7 +246,7 @@ test('offline capture replays after connectivity returns', async ({ page, contex
   await context.setOffline(false);
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Quick add' })).toBeVisible();
-  await page.getByRole('tab', { name: /All open/ }).click();
+  await showAllOpen(page);
 
   await expect(listedTask(page, title)).toBeVisible({ timeout: 15_000 });
 });
@@ -361,7 +368,7 @@ test('record then undo restores the task to the list', async ({ page }) => {
   await signUp(page);
   const title = `Record me ${Date.now()}`;
   await capture(page, title);
-  await page.getByRole('tab', { name: /All open/ }).click();
+  await showAllOpen(page);
 
   const row = page.locator('.row', { hasText: title });
   await row.hover();
@@ -377,7 +384,7 @@ test('defer marks the row as deferred and keeps it in the ledger', async ({ page
   await signUp(page);
   const title = `Defer me ${Date.now()}`;
   await capture(page, title);
-  await page.getByRole('tab', { name: /All open/ }).click();
+  await showAllOpen(page);
 
   const row = page.locator('.row', { hasText: title });
   await row.hover();

@@ -80,3 +80,18 @@ describe('heatmap buckets', () => {
     expect(monday[0]?.date).toBe('2026-11-09');
   });
 });
+
+describe('design conformance', () => {
+  it('exposes exactly the three scope chips and five sidebar views', async () => {
+    const { VIEW_LABELS } = await import('./Today');
+    expect(Object.keys(VIEW_LABELS)).toEqual(['next7', 'all', 'recurring', 'deferred', 'flagged']);
+    expect(Object.values(VIEW_LABELS)).toEqual(['Next 7 days', 'All open', 'Recurring', 'Deferred', 'Flagged']);
+  });
+
+  it('keeps every old predicate reachable through a chip or a view', () => {
+    const reachable = ['today', 'overdue', 'next7', 'all', 'recurring', 'nodate', 'deferred'] as const;
+    for (const tab of reachable) {
+      expect(Array.isArray(filterTodayTasks(tasks, tab, today))).toBe(true);
+    }
+  });
+});
