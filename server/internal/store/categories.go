@@ -30,11 +30,11 @@ var seedCategories = []struct {
 	color string
 	order int
 }{
-	{"Work", "#0A84FF", 1},
-	{"Money", "#30D158", 2},
-	{"Personal", "#FF9F0A", 3},
-	{"Admin", "#BF5AF2", 4},
-	{"Health", "#FF375F", 5},
+	{"Health", "#4E9E6F", 1},
+	{"Money", "#C08A2D", 2},
+	{"Work", "#5B7EA6", 3},
+	{"Home", "#C25E4A", 4},
+	{"Learning", "#8E68A8", 5},
 }
 
 func (s *Store) ensureUserCategories(userID int64) error {
