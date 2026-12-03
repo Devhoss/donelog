@@ -1,23 +1,45 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { deriveAbandoned, deriveChartFoot, deriveLongest, deriveMonthlyBars, monthLabel } from '../lib/review-data';
 import { useUser } from '../lib/user';
 import { dateKeyInZone, todayInZone } from '../lib/timezone';
 import { Bars, CategoryBars, Heatmap, Tooltip, dayLabel, type TipData } from '../components/charts';
-import { IconChevronRight } from '../components/icons';
+import { IconChevronRight, IconLedger } from '../components/icons';
+import { focusMonthInLedger } from '../lib/ledger-focus';
+import { usePersistedState } from '../lib/ui-prefs';
 
 const WEEKS = 12;
+const RANGES: { key: string; label: string }[] = [
+  { key: 'week', label: 'Week' },
+  { key: 'month', label: 'Month' },
+  { key: 'year', label: 'Year' },
+  { key: 'all', label: 'All time' },
+];
+const WEEKDAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 export function Review({ onOpenTask, onGoLedger }: { onOpenTask?: (id: number) => void; onGoLedger?: () => void }) {
   const { timezone } = useUser();
   const [tip, setTip] = useState<TipData | null>(null);
   const [pickedDay, setPickedDay] = useState<string | null>(null);
   const [pickedMonth, setPickedMonth] = useState<string | null>(null);
+  const [range, setRange] = usePersistedState('review.range', 'month', (v) => v === 'week' || v === 'month' || v === 'year' || v === 'all');
+  const [monthSheet, setMonthSheet] = useState<string | null>(null);
 
-  const review = useQuery({ queryKey: ['review', 'month'], queryFn: () => api.getReview('month') });
+  useEffect(() => {
+    if (!monthSheet) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMonthSheet(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [monthSheet]);
+
+  const review = useQuery({ queryKey: ['review', range], queryFn: () => api.getReview(range) });
   const days = useQuery({ queryKey: ['review', 'days', WEEKS], queryFn: () => api.getReviewDays(WEEKS) });
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => api.listCategories().then((r) => r.categories) });
+  const tasks = useQuery({ queryKey: ['tasks', 'all'], queryFn: () => api.listTasks('all').then((r) => r.tasks) });
 
   const today = todayInZone(new Date(), timezone);
   const data = review.data;
@@ -27,29 +49,65 @@ export function Review({ onOpenTask, onGoLedger }: { onOpenTask?: (id: number) =
   const longest = useMemo(() => (data ? deriveLongest(data) : []), [data]);
   const abandoned = useMemo(() => (data ? deriveAbandoned(data) : []), [data]);
 
+  // Every live category gets a row, including the quiet ones: a zero is
+  // information, and an empty track says "nothing here" faster than absence.
   const catBars = useMemo(() => {
-    const cats = categories.data ?? [];
-    return (data?.by_category ?? [])
-      .map((c) => ({
-        id: c.category_id ?? 0,
-        name: c.name,
-        color: cats.find((x) => x.id === c.category_id)?.color ?? 'var(--faint)',
-        done: c.done,
-        max: 0,
-      }))
-      .sort((a, b) => b.done - a.done);
+    const cats = (categories.data ?? []).filter((c) => !c.archived);
+    const done = new Map((data?.by_category ?? []).map((c) => [c.category_id ?? 0, c.done]));
+    const rows = cats.map((c) => ({
+      id: c.id,
+      name: c.name,
+      color: c.color,
+      done: done.get(c.id) ?? 0,
+      max: 0,
+    }));
+    for (const c of data?.by_category ?? []) {
+      if (c.category_id == null || rows.some((r) => r.id === c.category_id)) continue;
+      rows.push({ id: c.category_id, name: c.name, color: 'var(--faint)', done: c.done, max: 0 });
+    }
+    return rows.sort((a, b) => b.done - a.done || a.name.localeCompare(b.name));
   }, [data, categories.data]);
 
-  const heatDays = useMemo(() => (days.data?.days ?? []).map((d) => ({ date: d.date, done: d.done, items: d.items })), [days.data]);
-  const picked = pickedDay ? heatDays.find((d) => d.date === pickedDay) : null;
+  const busiest = useMemo(() => {
+    const counts = new Array(7).fill(0);
+    for (const d of days.data?.days ?? []) {
+      counts[new Date(`${d.date}T00:00:00.000Z`).getUTCDay()] += d.done;
+    }
+    let best = 0;
+    counts.forEach((v, i) => {
+      if (v > counts[best]) best = i;
+    });
+    return { name: WEEKDAY[best], n: counts[best] };
+  }, [days.data]);
 
-  if (review.isLoading) {
-    return (
-      <div className="list" aria-busy="true">
-        {[0, 1, 2, 3].map((i) => <div className="skel" key={i}><span className="c shimmer" /><span className="l shimmer" /></div>)}
-      </div>
-    );
-  }
+  const colorFor = useMemo(() => {
+    const catOf = new Map((tasks.data ?? []).map((t) => [t.id, t.category_id]));
+    const byId = new Map((categories.data ?? []).map((c) => [c.id, c.color]));
+    return (id: number) => byId.get(catOf.get(id) ?? -1) ?? 'var(--faint)';
+  }, [tasks.data, categories.data]);
+
+  const heatDays = useMemo(
+    () =>
+      (days.data?.days ?? []).map((d) => ({
+        date: d.date,
+        done: d.done,
+        items: (d.items ?? []).map((i) => ({ ...i, color: colorFor(i.id) })),
+      })),
+    [days.data, colorFor],
+  );
+
+  // "4% of November's 47" — the hover panel needs the month's own total.
+  const heatSub = useMemo(() => {
+    const totals = new Map((data?.monthly ?? []).map((m) => [m.month, m.done]));
+    return (date: string, done: number) => {
+      const key = date.slice(0, 7);
+      const total = totals.get(key) ?? 0;
+      if (!done || !total) return undefined;
+      const name = MONTH_FULL[Number(key.slice(5, 7)) - 1] ?? key;
+      return `${Math.round((done / total) * 100)}% of ${name}'s ${total}`;
+    };
+  }, [data]);
+  const picked = pickedDay ? heatDays.find((d) => d.date === pickedDay) : null;
 
   if (review.isError || !data) {
     return (
@@ -67,49 +125,61 @@ export function Review({ onOpenTask, onGoLedger }: { onOpenTask?: (id: number) =
 
   const rate = Math.round((data.completion_rate ?? 0) * 100);
   const monthKey = data.monthly.length ? data.monthly[data.monthly.length - 1].month : '';
+  const lead = catBars[0];
+  const rangeLabel = range === 'week' ? 'this week' : range === 'month' ? 'this month' : range === 'year' ? 'this year' : 'all time';
 
   return (
-    <div>
-      <p className="insight">
-        In <b>{monthKey ? monthLabel(monthKey) : 'this month'}</b> you recorded <em>{data.done}</em>{' '}
-        {data.done === 1 ? 'task' : 'tasks'} and let go of {data.abandoned} with a reason.{' '}
-        {data.still_open} {data.still_open === 1 ? 'item is' : 'items are'} still open
-        {data.overdue > 0 ? <> — <em>{data.overdue}</em> overdue</> : null}.{' '}
-        {rate >= 80 ? 'That is a steady month.' : rate >= 50 ? 'Half the fight is showing up.' : 'Quiet stretches happen.'}
-      </p>
+    <div className="review">
+      <header className="pagehead">
+        <span className="kick">A changelog of a life</span>
+        <h1>Kept, <em>counted.</em></h1>
+        <div className="chiprow">
+          {RANGES.map((r) => (
+            <button key={r.key} className="chip" aria-pressed={range === r.key} onClick={() => setRange(r.key)}>
+              {r.label}
+            </button>
+          ))}
+        </div>
+        <p className="insight">
+          <b>{busiest.name}</b> is your busiest day.{' '}
+          {lead ? (
+            <>
+              <b style={{ color: lead.color }}>{lead.name}</b> leads with <b>{lead.done}</b> of <b>{data.done}</b> items {rangeLabel}.
+            </>
+          ) : (
+            <>Nothing recorded {rangeLabel} yet.</>
+          )}
+        </p>
+      </header>
 
-      <div className="kpis">
-        <div className="kpi">
+      <div className="kpis" key={`kpis-${range}`}>
+        <div className="kpi" style={{ ['--c' as string]: 'var(--ok)', ['--i' as string]: 0 }}>
           <div className="k">Recorded</div>
           <div className="v">{data.done}</div>
-          <div className="d">this month</div>
-          <div className="bar" style={{ background: 'var(--accent)' }} />
+          <div className="d">closed {rangeLabel}</div>
         </div>
-        <div className="kpi">
+        <div className="kpi" style={{ ['--c' as string]: 'var(--danger)', ['--i' as string]: 1 }}>
           <div className="k">Abandoned</div>
           <div className="v">{data.abandoned}</div>
-          <div className="d">with a reason kept</div>
-          <div className="bar" style={{ background: 'var(--faint)' }} />
+          <div className="d">kept with a reason</div>
         </div>
-        <div className="kpi">
+        <div className="kpi" style={{ ['--c' as string]: 'var(--info)', ['--i' as string]: 2 }}>
           <div className="k">Still open</div>
           <div className="v">{data.still_open}</div>
-          <div className="d">{data.overdue} overdue</div>
-          <div className="bar" style={{ background: 'var(--warn)' }} />
+          <div className="d">{data.overdue} owed</div>
         </div>
-        <div className="kpi">
+        <div className="kpi" style={{ ['--c' as string]: 'var(--warn)', ['--i' as string]: 3 }}>
           <div className="k">Completion</div>
           <div className="v">{rate}<small>%</small></div>
-          <div className="d">{data.done} done · {data.abandoned} abandoned</div>
-          <div className="bar" style={{ background: 'var(--plum)' }} />
+          <div className="d">of closed items</div>
         </div>
       </div>
 
-      <div className="review-grid">
-        <section className="card">
+      <div className="review-grid" key={`grid-${range}`}>
+        <section className="rcard" style={{ ['--i' as string]: 0 }}>
           <h3>Recorded days</h3>
-          <div className="hint">
-            {days.data?.from ? `${dayLabel(days.data.from)} → ${dayLabel(days.data.to)}` : `last ${WEEKS} weeks`} · {timezone}
+          <div className="ph">
+            last {WEEKS} weeks · tap a day
           </div>
           <Heatmap
             days={heatDays}
@@ -117,6 +187,7 @@ export function Review({ onOpenTask, onGoLedger }: { onOpenTask?: (id: number) =
             weekStart={6}
             today={today}
             onTip={setTip}
+            subFor={(d) => heatSub(d.date, d.done)}
             onSelect={(d) => {
               setPickedDay(d.date);
               setPickedMonth(null);
@@ -147,71 +218,100 @@ export function Review({ onOpenTask, onGoLedger }: { onOpenTask?: (id: number) =
           </div>
         </section>
 
-        <section className="card">
-          <h3>Last 12 months</h3>
-          <div className="hint">{pickedMonth ? `focused on ${monthLabel(pickedMonth)}` : 'recorded per month · tap a bar'}</div>
+        <section className="rcard" style={{ ['--i' as string]: 1 }}>
+          <h3>Items done per month</h3>
+          <div className="ph">last 12 months · tap a month to open it in the Ledger</div>
           <Bars
             bars={bars.map((b) => ({ key: b.month, short: b.short, label: b.label, value: b.done, max: b.max }))}
             onTip={setTip}
             selected={pickedMonth}
-            onSelect={(k) => { setPickedMonth(pickedMonth === k ? null : k); setPickedDay(null); }}
+            onSelect={(k) => {
+              setPickedMonth(pickedMonth === k ? null : k);
+              setPickedDay(null);
+              setTip(null);
+              if (pickedMonth !== k) setMonthSheet(k);
+            }}
           />
-          <div className="foot">
-            <div><b>{foot?.total ?? 0}</b><span>in 12 months</span></div>
-            <div><b>{foot?.avgLabel ?? '0.0'}</b><span>avg / month</span></div>
-            <div><b>{foot?.longestStreak ?? 0}</b><span>longest streak</span></div>
+          <div className="rfoot">
+            <div><b>{foot?.avgLabel ?? '0.0'}</b><span>avg / mo</span></div>
+            <div><b>{foot?.longestStreak ?? 0} mo</b><span>streak</span></div>
             <div><b>{foot?.thisMonth ?? 0}</b><span>this month</span></div>
           </div>
         </section>
 
-        <section className="card">
+        <section className="rcard" style={{ ['--i' as string]: 2 }}>
           <h3>By category</h3>
-          <div className="hint">recorded this month · categories keep their own hue</div>
+          <div className="ph">records closed {rangeLabel}</div>
           <CategoryBars bars={catBars} />
         </section>
 
-        <section className="card">
-          <h3>Open question</h3>
-          <div className="hint">what has been open longest</div>
+        <section className="rcard" style={{ ['--i' as string]: 3 }}>
+          <h3>Longest open</h3>
+          <div className="ph">the owed ones, oldest first</div>
           {longest.length === 0 && <p style={{ fontSize: 13, color: 'var(--faint)' }}>Nothing open. Clean slate.</p>}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {longest.map((t) => (
+          <div>
+            {longest.map((t, i) => (
               <button
                 key={t.id}
+                className="mini-row"
+                style={{ ['--i' as string]: i, border: 0, background: 'none', width: '100%', textAlign: 'left', cursor: 'pointer', color: 'var(--text)' }}
                 onClick={() => onOpenTask?.(t.id)}
-                style={{ display: 'flex', alignItems: 'center', gap: 9, border: 0, background: 'none', color: 'var(--text)', textAlign: 'left', padding: '6px 0', cursor: 'pointer' }}
               >
-                <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.title}</span>
-                <span className="mono" style={{ fontSize: 10.5, color: 'var(--faint)' }}>{t.daysOpen}d</span>
+                <span className="cdot" style={{ background: colorFor(t.id) }} />
+                <span className="g">{t.title}</span>
+                <span className={`days${t.daysOpen > 30 ? ' hot' : ''}`}>{t.daysOpen}d open</span>
                 <IconChevronRight width={13} height={13} />
               </button>
             ))}
           </div>
-          <div className="foot" style={{ marginTop: 8 }}>
+          <div className="rfoot">
             <div><b>{data.skipped}</b><span>skipped</span></div>
             <div><b>{data.overdue}</b><span>overdue</span></div>
           </div>
         </section>
 
-        <section className="card" style={{ gridColumn: '1 / -1' }}>
-          <h3>Let go, with a reason</h3>
-          <div className="hint">abandoning keeps the row and the reason forever</div>
-          {abandoned.length === 0 && <p style={{ fontSize: 13, color: 'var(--faint)' }}>Nothing abandoned this month.</p>}
+        <section className="rcard" style={{ ['--i' as string]: 4 }}>
+          <h3>Abandoned — kept with reasons</h3>
+          <div className="ph">abandoning keeps the row and the reason forever</div>
+          {abandoned.length === 0 && <p style={{ fontSize: 13, color: 'var(--faint)' }}>Nothing abandoned in this range.</p>}
           {abandoned.map((t) => (
-            <div key={t.id} style={{ padding: '9px 0', borderBottom: '1px solid var(--line)' }}>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
-                <span style={{ fontSize: 13.5, color: 'var(--dim)' }}>{t.title}</span>
-                {t.abandonedAt && (
-                  <span className="mono" style={{ fontSize: 10, color: 'var(--faint)', marginLeft: 'auto' }}>
-                    {(dateKeyInZone(String(t.abandonedAt), timezone) ?? String(t.abandonedAt)).slice(5)}
-                  </span>
-                )}
-              </div>
-              <div style={{ fontSize: 12.5, color: 'var(--faint)', fontStyle: 'italic', marginTop: 2 }}>“{t.reason}”</div>
+            <div key={t.id} className="mini-row" style={{ alignItems: 'flex-start' }}>
+              <span className="g" style={{ whiteSpace: 'normal' }}>
+                <b style={{ fontWeight: 500 }}>{t.title}</b>
+                <div style={{ fontSize: 12, color: 'var(--dim)', fontStyle: 'italic', marginTop: 3 }}>“{t.reason}”</div>
+              </span>
+              {t.abandonedAt && (
+                <span className="mono" style={{ fontSize: 10, color: 'var(--faint)' }}>
+                  {(dateKeyInZone(String(t.abandonedAt), timezone) ?? String(t.abandonedAt)).slice(5)}
+                </span>
+              )}
             </div>
           ))}
         </section>
       </div>
+
+      {monthSheet && (
+        <>
+          <button className="scrim on monthpop" aria-label="Close month actions" onClick={() => setMonthSheet(null)} />
+          <div className="asheet on" role="dialog" aria-modal="true" aria-label="Month selected">
+            <div className="cap">Month selected</div>
+            <div className="grp">
+              <button
+                onClick={() => {
+                  const month = monthSheet;
+                  setMonthSheet(null);
+                  setPickedMonth(null);
+                  focusMonthInLedger(month);
+                  onGoLedger?.();
+                }}
+              >
+                <IconLedger width={16} height={16} />
+                Open {monthLabel(monthSheet)} in the Ledger
+              </button>
+            </div>
+          </div>
+        </>
+      )}
 
       <Tooltip tip={tip} />
     </div>

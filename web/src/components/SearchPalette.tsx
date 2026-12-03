@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import { catColor, daysOpen, useCompleteTask } from './TaskRow';
+import { catColor, daysOpen, shortDate } from './TaskRow';
 import { TaskDrawer } from './TaskDrawer';
 import type { Task } from '../lib/types';
-import type { Category } from '../lib/types';
 import { useUser } from '../lib/user';
 import { todayInZone } from '../lib/timezone';
 
@@ -18,6 +17,7 @@ export function SearchPalette({
   onClose: () => void;
 }) {
   const [query, setQuery] = useState(initialQuery);
+  const [chip, setChip] = useState<number | 'flagged' | null>(null);
   const [openId, setOpenId] = useState<number | null>(null);
   const { timezone } = useUser();
   const today = todayInZone(new Date(), timezone);
@@ -25,6 +25,7 @@ export function SearchPalette({
   useEffect(() => {
     if (open) {
       setQuery(initialQuery);
+      setChip(null);
       setOpenId(null);
     }
   }, [open, initialQuery]);
@@ -39,7 +40,6 @@ export function SearchPalette({
     queryFn: () => api.listCategories().then((r) => r.categories),
     enabled: open,
   });
-  const complete = useCompleteTask();
 
   const catMap = useMemo(
     () => new Map((categories.data ?? []).map((c) => [c.id, c])),
@@ -48,7 +48,9 @@ export function SearchPalette({
 
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const tasks = all.data ?? [];
+    let tasks = all.data ?? [];
+    if (chip === 'flagged') tasks = tasks.filter((t) => t.priority === 'flag');
+    else if (typeof chip === 'number') tasks = tasks.filter((t) => t.category_id === chip);
     if (!q) return tasks;
     return tasks.filter(
       (t) =>
@@ -57,7 +59,10 @@ export function SearchPalette({
         (t.notes ?? '').toLowerCase().includes(q) ||
         (t.abandoned_reason ?? '').toLowerCase().includes(q),
     );
-  }, [all.data, query, catMap]);
+  }, [all.data, query, catMap, chip]);
+
+  const openRows = results.filter((t) => t.status === 'open' || t.status === 'deferred');
+  const ledgerRows = results.filter((t) => t.status !== 'open' && t.status !== 'deferred');
 
   const openTask = openId ? (all.data ?? []).find((t) => t.id === openId) ?? null : null;
 
@@ -70,6 +75,33 @@ export function SearchPalette({
   }, [open]);
 
   if (!open) return null;
+
+  const row = (t: Task) => {
+    const cat = t.category_id ? catMap.get(t.category_id) : undefined;
+    const right = t.due_at
+      ? shortDate(t.due_at)
+      : t.status === 'done' && t.completed_at
+        ? shortDate(t.completed_at.slice(0, 10))
+        : 'someday';
+    return (
+      <button
+        key={t.id}
+        className="srow"
+        onClick={() => setOpenId(t.id)}
+        aria-label={`Open ${t.title}`}
+      >
+        <i className="sdot" style={{ background: cat ? catColor(cat) : 'var(--faint)' }} aria-hidden="true" />
+        <span className="stit">
+          <span className="stitle">{t.title}</span>
+          <span className="smeta">
+            {cat ? `${cat.name} · ` : ''}
+            {daysOpen(t, today, timezone)}d open
+          </span>
+        </span>
+        <span className="sdate">{right}</span>
+      </button>
+    );
+  };
 
   return (
     <div className="search-overlay" onClick={onClose}>
@@ -98,9 +130,30 @@ export function SearchPalette({
             placeholder="Search the whole ledger…"
             aria-label="Search the whole ledger"
           />
-          <button className="btn ghost sm" onClick={onClose}>Esc</button>
+          <button className="sclose" onClick={onClose} aria-label="Close search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          </button>
         </div>
-        <div className="search-results">
+
+        <div className="search-body">
+          <div className="schips">
+            <button
+              className={`chip${chip === 'flagged' ? ' on' : ''}`}
+              onClick={() => setChip(chip === 'flagged' ? null : 'flagged')}
+            >
+              flagged
+            </button>
+            {(categories.data ?? []).filter((c) => !c.archived).map((c) => (
+              <button
+                key={c.id}
+                className={`chip${chip === c.id ? ' on' : ''}`}
+                onClick={() => setChip(chip === c.id ? null : c.id)}
+              >
+                #{c.name}
+              </button>
+            ))}
+          </div>
+
           {all.isLoading && <p className="empty">Loading ledger…</p>}
           {all.isError && (
             <div className="empty">
@@ -110,57 +163,21 @@ export function SearchPalette({
           {!all.isLoading && !all.isError && results.length === 0 && (
             <div className="empty">No matches in the ledger.</div>
           )}
-          {results.map((t) => {
-            const cat = t.category_id ? catMap.get(t.category_id) : undefined;
-            const closed = t.status === 'done' || t.status === 'abandoned' || t.status === 'skipped';
-            return (
-              <div
-                className="row search-row"
-                key={t.id}
-                onClick={() => setOpenId(t.id)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => { if (e.key === 'Enter') setOpenId(t.id); }}
-              >
-                {!closed ? (
-                  <button
-                    className="tick"
-                    aria-label={`Complete ${t.title}`}
-                    onClick={(e) => { e.stopPropagation(); complete.mutate(t.id); }}
-                  >
-                    <span className="tick-circle">✓</span>
-                  </button>
-                ) : (
-                  <span className={`tick-circle static ${t.status === 'abandoned' ? 'ab' : ''}`} aria-hidden="true">
-                    {t.status === 'done' ? '✓' : '✕'}
-                  </span>
-                )}
-                <div className="body">
-                  <div className="t-line">
-                    {t.priority === 'flag' && <span className="t-flag" aria-label="flagged">⚑</span>}
-                    <span className="t-title">{t.title}</span>
-                    <span className={`badge ${t.status === 'abandoned' ? 'ab' : t.status === 'done' ? 'def' : 'sk'}`}>{t.status}</span>
-                  </div>
-                  <div className="t-sub">
-                    {cat && (
-                      <span className="t-cat">
-                        <span className="cat-dot" style={{ background: catColor(cat) }} />
-                        <span className="cat-name">{cat.name}</span>
-                      </span>
-                    )}
-                    {t.due_at && <span>{t.due_at}</span>}
-                    <span className="t-age">{daysOpen(t, today, timezone)}d open</span>
-                    {t.recurrence !== 'none' && <span className="badge rec">{t.recurrence}</span>}
-                  </div>
-                  {t.status === 'abandoned' && t.abandoned_reason && (
-                    <div className="reason">“{t.abandoned_reason}”</div>
-                  )}
-                  {t.notes && <div className="t-note-preview">{t.notes.split('\n')[0]}</div>}
-                </div>
-              </div>
-            );
-          })}
+
+          {openRows.length > 0 && (
+            <>
+              <h5 className="sgroup">Open</h5>
+              {openRows.map(row)}
+            </>
+          )}
+          {ledgerRows.length > 0 && (
+            <>
+              <h5 className="sgroup">In the ledger</h5>
+              {ledgerRows.map(row)}
+            </>
+          )}
         </div>
+
         {openTask && (
           <TaskDrawer
             task={openTask}

@@ -1,3 +1,5 @@
+import { getTimeFormat } from './timefmt';
+
 export const DEFAULT_TIMEZONE = 'UTC';
 
 export const COMMON_TIMEZONES = [
@@ -40,12 +42,13 @@ export function fmtUserDate(date: Date | string | number, timezone: string): str
 
 export function fmtUserTime(date: Date | string | number, timezone: string): string {
   const tz = resolveTimezone(timezone);
+  const twelveHour = getTimeFormat() === '12h';
   try {
-    return new Intl.DateTimeFormat('en-GB', {
+    return new Intl.DateTimeFormat(twelveHour ? 'en-US' : 'en-GB', {
       timeZone: tz,
-      hour: '2-digit',
+      hour: twelveHour ? 'numeric' : '2-digit',
       minute: '2-digit',
-      hour12: false,
+      hour12: twelveHour,
     }).format(new Date(date));
   } catch {
     return '';

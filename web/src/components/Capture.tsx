@@ -3,10 +3,11 @@ import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { captureOfflineIdentity, enqueueOfflineOp, isCurrentOfflineIdentity } from '../lib/offline';
 import { newClientOpId, parseCapture } from '../lib/parse';
-import type { Category, CreateTaskInput, Task } from '../lib/types';
+import type { Category, CreateTaskInput, Recurrence, Task } from '../lib/types';
 import { useUser } from '../lib/user';
-import { utcToWallTime } from '../lib/timezone';
-import { IconBell, IconClock, IconFlag, IconPlus } from './icons';
+import { fmtClock } from '../lib/timefmt';
+import { addDaysInZone, todayInZone, utcToWallTime } from '../lib/timezone';
+import { IconBell, IconFlag, IconPlus } from './icons';
 
 export type CaptureOutcome =
   | { kind: 'saved' }
@@ -55,17 +56,54 @@ const KIND_CLASS: Record<string, string> = {
   remind: 'k-rem',
 };
 
+// Rotating hints: the bar teaches the grammar without a help screen.
+function dayPhrase(iso: string, today: string): string {
+  if (iso === today) return 'today';
+  if (iso === addDaysInZone(today, 1)) return 'tomorrow';
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (!m) return iso;
+  const month = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(m[2]) - 1];
+  return `${Number(m[3])} ${month}`;
+}
+
+const PLACEHOLDERS = [
+  'Log something done…',
+  'Call mum Friday remind',
+  'Pay car insurance #Money',
+  'Renew passport photos #Home',
+  'Read 20 pages #Learning',
+  'Dentist #Health ! 15:00',
+];
+
+const CADENCE_ORDER: Recurrence[] = ['daily', 'weekly', 'monthly', 'yearly'];
+
+function nextCadence(r: Recurrence): Recurrence {
+  const i = CADENCE_ORDER.indexOf(r);
+  return CADENCE_ORDER[(i + 1) % CADENCE_ORDER.length];
+}
+
 function currentTimeInZone(timezone: string): string {
   return utcToWallTime(new Date(), timezone)?.slice(11, 16) ?? '00:00';
 }
 
-export function Capture({ categories, initialText = '' }: { categories: Category[]; initialText?: string }) {
+export function Capture({
+  categories,
+  initialText = '',
+  onSaved,
+}: {
+  categories: Category[];
+  initialText?: string;
+  onSaved?: (info: { recurrence: Recurrence; implied: boolean }) => void;
+}) {
   const { timezone } = useUser();
   const [text, setText] = useState(initialText);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [phIndex, setPhIndex] = useState(0);
   const [flagOn, setFlagOn] = useState(false);
   const [bellOn, setBellOn] = useState(false);
+  const [recurOn, setRecurOn] = useState<Recurrence | null>(null);
   const [timeOn, setTimeOn] = useState(() => parseCapture(initialText, categories, undefined, timezone).due_time || currentTimeInZone(timezone));
   const timeEdited = useRef(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -80,11 +118,19 @@ export function Capture({ categories, initialText = '' }: { categories: Category
     }
   }, [parsed.due_time]);
 
+  // Rotate the hint only while the bar is idle, so it never moves under a draft.
+  useEffect(() => {
+    if (text || focused) return;
+    const id = window.setInterval(() => setPhIndex((i) => (i + 1) % PLACEHOLDERS.length), 4200);
+    return () => window.clearInterval(id);
+  }, [text, focused]);
+
   const reset = () => {
     setText('');
     if (taRef.current) taRef.current.style.height = 'auto';
     setFlagOn(false);
     setBellOn(false);
+    setRecurOn(null);
     setTimeOn(currentTimeInZone(timezone));
     timeEdited.current = false;
   };
@@ -99,12 +145,14 @@ export function Capture({ categories, initialText = '' }: { categories: Category
       dueTime: timeOn || undefined,
       reminderEnabled: parsed.reminder_enabled || bellOn,
       reminderTime: timeEdited.current ? timeOn : undefined,
+      recurrence: recurOn ?? undefined,
     });
     if (flagOn && input.priority !== 'flag') input.priority = 'flag';
     try {
       const outcome = await createCapturedTask(input, clientOpId, qc);
       if (outcome.kind === 'stale') return;
       if (outcome.kind === 'saved') {
+        if (effRec !== 'none') onSaved?.({ recurrence: effRec, implied: recUnpicked });
         reset();
       } else if (outcome.kind === 'offline') {
         reset();
@@ -120,30 +168,14 @@ export function Capture({ categories, initialText = '' }: { categories: Category
     }
   };
 
-  const preview = useMemo(() => {
-    let last = 0;
-    const out: React.ReactNode[] = [];
-    for (const t of parsed.tokens) {
-      if (t.start > last) out.push(<span key={`t${last}`}>{text.slice(last, t.start)}</span>);
-      const tokenColor = t.kind === 'category' && t.value
-        ? categories.find((c) => c.name.toLowerCase() === t.value!.toLowerCase())?.color
-        : undefined;
-      out.push(
-        <mark key={`m${t.start}`} className={KIND_CLASS[t.kind] ?? ''} style={tokenColor ? { color: tokenColor } : undefined}>
-          {text.slice(t.start, t.end)}
-        </mark>,
-      );
-      last = t.end;
-    }
-    if (last < text.length) out.push(<span key="end">{text.slice(last)}</span>);
-    return out;
-  }, [text, parsed.tokens, categories]);
-
+  const effRec: Recurrence = recurOn ?? parsed.recurrence;
+  const recUnpicked = parsed.recurrence_implied && recurOn === null;
   const effDueTime = timeOn;
   const effFlag = parsed.priority === 'flag' || flagOn;
   const effRemind = parsed.reminder_enabled || bellOn;
   const catName = parsed.category_name;
   const parsedCat = catName ? categories.find((c) => c.name.toLowerCase() === catName.toLowerCase()) : undefined;
+  const today = todayInZone(new Date(), timezone);
 
   return (
     <div className="capture">
@@ -160,97 +192,123 @@ export function Capture({ categories, initialText = '' }: { categories: Category
             el.style.height = 'auto';
             el.style.height = Math.min(el.scrollHeight, 84) + 'px';
           }}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault();
               void submit();
             }
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              reset();
+              (e.target as HTMLTextAreaElement).blur();
+            }
           }}
-          placeholder="New task…"
+          placeholder={PLACEHOLDERS[phIndex]}
           aria-label="Quick add"
           autoComplete="off"
           spellCheck={false}
           rows={1}
           style={{ resize: 'none', maxHeight: 84, lineHeight: 1.4 }}
         />
-        <label className="cap-time" title="Due time (optional)">
-          <input
-            type="time"
-            value={timeOn}
-            onChange={(e) => {
-              setTimeOn(e.target.value);
-              timeEdited.current = true;
-            }}
-            aria-label="Due time"
-            style={{ width: '100%', border: 0, background: 'none', color: 'inherit', font: 'inherit', outline: 'none' }}
-          />
-        </label>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-pressed={effFlag}
-          aria-label="Flag as urgent"
-          title="Flag as urgent (!)"
-          style={effFlag ? { color: 'var(--danger)' } : undefined}
-          onClick={() => setFlagOn((v) => !v)}
-        >
-          <IconFlag />
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-pressed={effRemind}
-          aria-label="Remind me"
-          title="Remind me (remind)"
-          style={effRemind ? { color: 'var(--accent)' } : undefined}
-          onClick={() => setBellOn((v) => !v)}
-        >
-          <IconBell />
-        </button>
-        <button
-          type="button"
-          className="btn primary sm"
-          onClick={() => void submit()}
-          disabled={busy || !parsed.title}
-        >
-          Log it
-        </button>
+        {text.trim() ? (
+          <>
+            <label className="cap-time" title="Due time (optional)">
+              <input
+                type="time"
+                value={timeOn}
+                onChange={(e) => {
+                  setTimeOn(e.target.value);
+                  timeEdited.current = true;
+                }}
+                aria-label="Due time"
+                style={{ width: '100%', border: 0, background: 'none', color: 'inherit', font: 'inherit', outline: 'none' }}
+              />
+            </label>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-pressed={effFlag}
+              aria-label="Flag as urgent"
+              title="Flag as urgent (!)"
+              style={effFlag ? { color: 'var(--danger)' } : undefined}
+              onClick={() => setFlagOn((v) => !v)}
+            >
+              <IconFlag />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-pressed={effRemind}
+              aria-label="Remind me"
+              title="Remind me (remind)"
+              style={effRemind ? { color: 'var(--accent)' } : undefined}
+              onClick={() => setBellOn((v) => !v)}
+            >
+              <IconBell />
+            </button>
+            <button
+              type="button"
+              className="btn primary sm"
+              onClick={() => void submit()}
+              disabled={busy || !parsed.title}
+            >
+              Log it
+            </button>
+          </>
+        ) : (
+          <span className="kbd">N</span>
+        )}
       </div>
 
-      {text.trim() && preview.length > 0 ? (
-        <div className="cap-examples" aria-hidden="true">{preview}</div>
-      ) : (
-        <div className="cap-examples">
-          try <b className="k-cat">#Money</b> · <b className="k-date">tomorrow / Friday / Nov 10</b> · <b className="k-rec">monthly</b> · <b className="k-bang">!</b> · <b className="k-rem">remind</b>
+      {(focused || !!text.trim()) && (
+        <div className="captips">
+          {text.trim() && parsed.title ? (
+            <>
+              {parsed.category_name && (
+                <span
+                  className="tk t-tag"
+                  style={parsedCat ? {
+                    color: parsedCat.color,
+                    borderColor: `color-mix(in srgb, ${parsedCat.color} 40%, transparent)`,
+                    background: `color-mix(in srgb, ${parsedCat.color} 10%, transparent)`,
+                  } : undefined}
+                >
+                  #{parsed.category_name}
+                </span>
+              )}
+              {parsed.due_at && <span className="tk t-date">{dayPhrase(parsed.due_at, today)}</span>}
+              {effDueTime && <span className="tk t-time">{fmtClock(effDueTime)}</span>}
+              {effRec !== 'none' && (
+                <button
+                  type="button"
+                  className={`tk t-repeat${recUnpicked ? ' pick' : ''}`}
+                  title="Repeat — click to change the cadence"
+                  aria-label={`Repeat: ${recUnpicked ? 'not chosen yet, defaults to weekly' : effRec}. Click to change.`}
+                  onClick={() => setRecurOn(recUnpicked ? effRec : nextCadence(effRec))}
+                >
+                  {recUnpicked ? 'repeat · pick' : effRec}
+                </button>
+              )}
+              {effFlag && <span className="tk t-bang">flag</span>}
+              {effRemind && <span className="tk t-remind">remind</span>}
+            </>
+          ) : (
+            <>
+              <span className="tk t-tag">#tag</span>
+              <span className="tk t-date">date</span>
+              <span className="tk t-time">time</span>
+              <span className="tk t-repeat">repeat</span>
+              <span className="tk t-bang">!</span>
+              <span className="tk t-remind">remind</span>
+            </>
+          )}
+          <span className="tiphint">↵ log · esc close</span>
         </div>
       )}
 
-      <div className="cap-pills">
-        {error ? (
-          <span className="cap-msg bad" role="status">{error}</span>
-        ) : parsed.title ? (
-          <>
-            {parsed.due_at && <span className="pill due">{parsed.due_at}</span>}
-            {effDueTime && <span className="pill time"><IconClock width={10} height={10} />{effDueTime}</span>}
-            {parsed.category_name && (
-              <span
-                className="pill"
-                style={parsedCat ? {
-                  color: parsedCat.color,
-                  borderColor: `color-mix(in srgb, ${parsedCat.color} 38%, transparent)`,
-                  background: `color-mix(in srgb, ${parsedCat.color} 10%, transparent)`,
-                } : undefined}
-              >
-                <span className="cdot" style={{ width: 6, height: 6, borderRadius: '50%', background: parsedCat?.color ?? 'currentColor' }} />
-                {parsed.category_name}
-              </span>
-            )}
-            {parsed.recurrence !== 'none' && <span className="pill rec">{parsed.recurrence}</span>}
-            {effFlag && <span className="pill flag"><IconFlag width={10} height={10} />flag</span>}
-            {effRemind && <span className="pill remind"><IconBell width={10} height={10} />remind</span>}
-          </>
-        ) : null}
-      </div>
+      {error && <span className="cap-msg bad" role="status">{error}</span>}
     </div>
   );
 }

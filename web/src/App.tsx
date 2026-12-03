@@ -7,13 +7,16 @@ import { lastSynced, startSync, syncNow } from './lib/sync';
 import { Login } from './components/Login';
 import { normalizeMe } from './lib/auth';
 import { fmtUserDate, fmtUserTime, todayInZone } from './lib/timezone';
+import { fmtClock, useTimeFormat } from './lib/timefmt';
 import { useUser } from './lib/user';
 import { Capture } from './components/Capture';
 import { SearchPalette } from './components/SearchPalette';
 import { ExportModal, Toasts, useToasts } from './components/ExportModal';
-import { Today, VIEW_LABELS, type ViewKey } from './pages/Today';
+import { usePersistedState } from './lib/ui-prefs';
+import { Today, VIEW_LABELS, dayTotals, weekDays, type ViewKey } from './pages/Today';
 import { Ledger } from './pages/Ledger';
 import { TaskDrawer } from './components/TaskDrawer';
+import { useCompleteTask } from './components/TaskRow';
 import { cancelLocalReminders, initLocalNotifications, syncLocalReminders, takePendingOpenTask } from './lib/reminders';
 import { settingsApi } from './lib/settings-api';
 import { attachmentsApi } from './lib/attachments';
@@ -44,12 +47,27 @@ const TITLES: Record<View, [string, string, string]> = {
 };
 
 const DOW = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+const WDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/** "Saturday · November 28" — the redesign's masthead kicker. */
+function dateKicker(now: Date, timezone: string): string {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: timezone, weekday: 'long', month: 'long', day: 'numeric' }).formatToParts(now);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  return `${get('weekday')} · ${get('month')} ${get('day')}`;
+}
+
+function greetingFor(now: Date, timezone: string): string {
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', hour12: false }).format(now));
+  if (!Number.isFinite(hour)) return 'Hello';
+  return hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+}
 
 export function App() {
   const qc = useQueryClient();
   const { user, timezone, setUser, clearUser } = useUser();
   const { state: appearance } = useTheme();
+  useTimeFormat(); // repaint when the 12h/24h preference changes
   const [authed, setAuthed] = useState<boolean | null>(null);
   const shareParams = useMemo(() => {
     try {
@@ -65,7 +83,9 @@ export function App() {
     }
   }, []);
 
-  const [view, setView] = useState<View>('today');
+  // The page you were on and the sidebar folds survive a refresh:
+  // navigating away and reloading should not dump you back on Today.
+  const [view, setView] = usePersistedState<View>('view', 'today', (v) => v === 'today' || v === 'ledger' || v === 'review' || v === 'settings');
   const [queued, setQueued] = useState(0);
   const [syncedAt, setSyncedAt] = useState<string | null>(lastSynced.at);
   const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
@@ -73,11 +93,12 @@ export function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [calendarOpen, setCalendarOpen] = useState(true);
-  const [viewsOpen, setViewsOpen] = useState(true);
-  const [tagsOpen, setTagsOpen] = useState(true);
+  const [calendarOpen, setCalendarOpen] = usePersistedState('sidebar.calendar', true, (v) => typeof v === 'boolean');
+  const [viewsOpen, setViewsOpen] = usePersistedState('sidebar.views', true, (v) => typeof v === 'boolean');
+  const [tagsOpen, setTagsOpen] = usePersistedState('sidebar.tags', true, (v) => typeof v === 'boolean');
   const [activeView, setActiveView] = useState<ViewKey | null>(null);
   const [activeCat, setActiveCat] = useState<number | null>(null);
+  const [daySel, setDaySel] = useState<string | null>(null);
   const [openTaskId, setOpenTaskId] = useState<number | null>(null);
   const [focusTask, setFocusTask] = useState<{ id: number; nonce: number } | null>(null);
   const [undo, setUndo] = useState<{ id: number; title: string } | null>(null);
@@ -430,7 +451,8 @@ export function App() {
       cells.push(`${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
     }
     const dueDates = new Set((tasks.data ?? []).filter((t) => t.status === 'open' && t.due_at).map((t) => t.due_at!));
-    return { cells, dueDates };
+    const monthLabel = `${MONTHS[now.getUTCMonth()]} ${now.getUTCFullYear()}`;
+    return { cells, dueDates, monthLabel };
   }, [today, weekStart, tasks.data]);
 
   const viewCounts = useMemo(() => {
@@ -466,6 +488,20 @@ export function App() {
     });
   }, [tasks.data, today, weekStart]);
 
+  const week = useMemo(() => weekDays(today, weekStart), [today, weekStart]);
+  const weekTotals = useMemo(() => dayTotals(tasks.data ?? []), [tasks.data]);
+
+  const nextTask = upNext[0] ?? null;
+  const nextCat = nextTask ? (categories.data ?? []).find((c) => c.id === nextTask.category_id) : undefined;
+  const moreToday = upNext.filter((t) => t.due_at === today).length - (nextTask?.due_at === today ? 1 : 0);
+  const weekDone = weekBars.reduce((n, w) => n + w.done, 0);
+  const weekDue = weekBars.reduce((n, w) => n + w.due, 0);
+  const completeTask = useCompleteTask();
+  const recordFromGlance = (t: Task) => {
+    completeTask.mutate(t.id);
+    showUndo(t);
+  };
+
   if (authed === null) return <div className="login-wrap"><p style={{ color: 'var(--dim)' }}>Loading…</p></div>;
   if (!authed) return <Login onDone={() => setAuthed(true)} />;
 
@@ -473,7 +509,14 @@ export function App() {
   const initial = (user?.username ?? '?').slice(0, 1).toUpperCase();
   const progress = counts.open + counts.doneToday === 0 ? 0 : counts.doneToday / (counts.open + counts.doneToday);
   const syncTone = !online ? 'off' : queued > 0 ? 'err' : 'ok';
-  const syncText = !online ? `offline${queued ? ` · ${queued}` : ''}` : queued ? `${queued} queued` : 'synced';
+  const lastSyncTime = syncedAt ? fmtUserTime(new Date(syncedAt), timezone) : null;
+  const syncText = !online
+    ? `offline${queued ? ` · ${queued}` : ''}`
+    : queued
+      ? `${queued} queued`
+      : lastSyncTime
+        ? `synced ${lastSyncTime}`
+        : 'synced';
 
   const viewKeys: ViewKey[] = ['next7', 'all', 'recurring', 'deferred', 'flagged'];
 
@@ -510,23 +553,27 @@ export function App() {
             <circle className="bg" cx="23" cy="23" r="20" />
             <circle className="fg" cx="23" cy="23" r="20" strokeDasharray={`${2 * Math.PI * 20}`} strokeDashoffset={`${2 * Math.PI * 20 * (1 - progress)}`} />
           </svg>
-          <span className="letter">{initial}</span>
+          <span className="letter">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M5 12.5l4.5 4.5L19 7.5" />
+            </svg>
+          </span>
+          <i className={`sd ${syncTone}`} />
         </div>
-        <span className="greet">Signed in as</span>
+        <span className="greet">{greetingFor(new Date(), timezone)}</span>
         <span className="name">{user?.username ?? 'you'}</span>
-        <button className={`syncpill sb-sync ${syncTone}`} onClick={() => void refreshAll()} title="Sync now">
-          <i /><span>{syncText}</span>
-        </button>
       </div>
 
       <nav className="sb-nav" aria-label="Main">
         {(['today', 'ledger', 'review', 'settings'] as View[]).map(nav)}
       </nav>
 
+      <div className="sb-body">
       <button className="sb-head" aria-expanded={calendarOpen} onClick={() => setCalendarOpen((v) => !v)}>
         <IconToday /> Calendar <IconChevronDown className="chev" />
       </button>
       <div className="sb-pane" hidden={!calendarOpen}>
+        <div className="sb-calhead">{calendar.monthLabel}</div>
         <div className="sb-cal">
           {Array.from({ length: 7 }, (_, i) => (
             <span className="dow" key={i}>{DOW[(weekStart + i) % 7]}</span>
@@ -561,6 +608,7 @@ export function App() {
               navigate('today');
             }}
           >
+            <span className="vic" aria-hidden="true" />
             {VIEW_LABELS[k]}
             <span className="n">{viewCounts[k]}</span>
           </button>
@@ -571,9 +619,21 @@ export function App() {
         <IconTag /> Tags <IconChevronDown className="chev" />
       </button>
       <div className="sb-pane" hidden={!tagsOpen}>
+        <button
+          data-tag="all"
+          className={view === 'today' && activeCat === null ? 'sel' : ''}
+          aria-pressed={view === 'today' && activeCat === null}
+          onClick={() => {
+            setActiveCat(null);
+            navigate('today');
+          }}
+        >
+          All tags
+        </button>
         {(categories.data ?? []).filter((c) => !c.archived).map((c: Category) => (
           <button
             key={c.id}
+            data-tag={c.id}
             className={view === 'today' && activeCat === c.id ? 'sel' : ''}
             aria-pressed={view === 'today' && activeCat === c.id}
             onClick={() => {
@@ -589,10 +649,11 @@ export function App() {
         {(categories.data ?? []).filter((c) => !c.archived).length === 0 && <span className="empty">No categories yet.</span>}
       </div>
 
+      </div>
+
       <div className="sb-foot">
         <button onClick={() => setExportOpen(true)}><IconExport /> Export &amp; backup <kbd>E</kbd></button>
-        <button onClick={() => setShortcutsOpen(true)}><IconKeyboard /> Keyboard <kbd>?</kbd></button>
-        <button onClick={() => setSearchOpen(true)}><IconSearch /> Search <kbd>/</kbd></button>
+        <button onClick={() => setShortcutsOpen(true)}><IconKeyboard /> Shortcuts <kbd>?</kbd></button>
       </div>
     </>
   );
@@ -609,6 +670,7 @@ export function App() {
             </div>
           </div>
 
+          {view !== 'settings' && view !== 'review' && (
           <header className="masthead">
             <div className="eyebrow">
               <button className="menu-btn" aria-label="Open menu" onClick={() => setMenuOpen(true)}>
@@ -618,7 +680,7 @@ export function App() {
                 </svg>
                 <span className="glyph"><IconMenu /></span>
               </button>
-              <span className="kick">{fmtUserDate(new Date(), timezone)}</span>
+              {view === 'today' ? <span className="kick date">{dateKicker(new Date(), timezone)}</span> : <span className="kick date" />}
               <span className="spacer" />
               <button className={`syncpill ${syncTone}`} onClick={() => void refreshAll()} title="Sync status">
                 <i /><span>{syncText}</span>
@@ -627,21 +689,39 @@ export function App() {
                 <IconSearch />
               </button>
             </div>
-            <h1>{title} <em>{subtitle}</em></h1>
-            <p className="lede">{lede}</p>
-            <div className="meta">
-              <span>{timezone}</span>
-              <span>·</span>
-              <span>{counts.open} open</span>
-              <span>·</span>
-              <span>{counts.doneToday} recorded today</span>
-              {syncedAt && <><span>·</span><span>last sync {fmtUserTime(new Date(syncedAt), timezone)}</span></>}
-            </div>
           </header>
+          )}
 
           {view === 'today' && (
             <>
-              <Capture categories={categories.data ?? []} initialText={shareParams.initialText} />
+              <div className="weekstrip" aria-label="Week">
+                {week.map((iso) => {
+                  const counts = weekTotals.get(iso);
+                  const selected = (daySel ?? today) === iso;
+                  const d = new Date(`${iso}T00:00:00.000Z`);
+                  return (
+                    <button
+                      key={iso}
+                      className={`wday${iso === today ? ' today' : ''}${selected ? ' sel' : ''}`}
+                      onClick={() => setDaySel(iso === today ? null : iso)}
+                      aria-pressed={daySel === iso}
+                      aria-label={`${WDAY[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()].slice(0, 3)}`}
+                    >
+                      <span className="d">{WDAY[d.getUTCDay()]}</span>
+                      <span className="n">{d.getUTCDate()}</span>
+                      <span className="dot" style={{ background: counts?.open ? 'var(--warn)' : counts?.done ? 'var(--accent)' : 'transparent' }} />
+                    </button>
+                  );
+                })}
+              </div>
+              <Capture
+                categories={categories.data ?? []}
+                initialText={shareParams.initialText}
+                onSaved={({ recurrence, implied }) => {
+                  if (!implied) return;
+                  push('ok', `Repeating ${recurrence}`, 'You can change the cadence in the details panel.');
+                }}
+              />
               <Today
                 focusTask={focusTask}
                 onRecorded={showUndo}
@@ -650,6 +730,8 @@ export function App() {
                 onViewChange={setActiveView}
                 activeCat={activeCat}
                 onCatChange={setActiveCat}
+                daySel={daySel}
+                onDaySelect={setDaySel}
               />
             </>
           )}
@@ -662,6 +744,7 @@ export function App() {
           {view === 'settings' && (
             <Suspense fallback={<p style={{ color: 'var(--faint)' }}>Loading…</p>}>
               <SettingsPage
+                synced={syncText}
                 onReset={doReset}
                 onLogout={(warning, t) => {
                   setAuthed(false);
@@ -673,68 +756,59 @@ export function App() {
         </div>
       </main>
 
-      <aside className="glance" aria-label="At a glance">
+      {view === 'today' && <aside className="glance" aria-label="At a glance">
         <section>
-          <h4>Today</h4>
+          <h4>Today at a glance</h4>
           <div className="gl-ring">
             <div className="rg">
-              <svg viewBox="0 0 88 88">
-                <circle className="b" cx="44" cy="44" r="37" />
-                <circle className="f" cx="44" cy="44" r="37" strokeDasharray={`${2 * Math.PI * 37}`} strokeDashoffset={`${2 * Math.PI * 37 * (1 - progress)}`} />
+              <svg viewBox="0 0 100 100">
+                <circle className="b" cx="50" cy="50" r="42" />
+                <circle className="f" cx="50" cy="50" r="42" strokeDasharray={`${2 * Math.PI * 42}`} strokeDashoffset={`${2 * Math.PI * 42 * (1 - progress)}`} />
               </svg>
-              <b>{Math.round(progress * 100)}%</b>
+              <b>{counts.doneToday}/{counts.open + counts.doneToday}</b>
             </div>
             <p>
-              <strong>{counts.doneToday} of {counts.open + counts.doneToday}</strong>
-              recorded today · {counts.today} still due
+              <strong>{counts.today === 0 ? 'All recorded' : `${counts.today} to go`}</strong>
+              {counts.doneToday} recorded so far
             </p>
           </div>
         </section>
 
         <section>
-          <h4>Up next</h4>
-          {upNext.length === 0 && <p className="gl-none">Nothing scheduled. Enjoy the quiet.</p>}
-          {upNext.map((t) => {
-            const cat = (categories.data ?? []).find((c) => c.id === t.category_id);
-            return (
-              <div className="gl-item" key={t.id}>
-                <i style={{ background: cat?.color ?? 'var(--faint)' }} />
-                <span onClick={() => setOpenTaskId(t.id)} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setOpenTaskId(t.id); }}>{t.title}</span>
-                <em>{t.due_at === today ? 'today' : t.due_at}</em>
-                <div className="acts">
-                  <button aria-label={`Record ${t.title}`} onClick={() => setOpenTaskId(t.id)}>open</button>
-                </div>
+          <h4>Next up</h4>
+          {!nextTask && <p className="gl-none">Nothing scheduled. Enjoy the quiet.</p>}
+          {nextTask && (
+            <div className="gl-next" style={{ ['--cc' as string]: nextCat?.color ?? 'var(--faint)' }}>
+              <span className="gl-nt">{nextTask.due_time ? `at ${fmtClock(nextTask.due_time)}` : 'scheduled'}</span>
+              <b className="gl-nn">{nextTask.title}</b>
+              <span className="gl-nm">
+                <i />
+                {nextCat?.name ?? 'No category'}{moreToday > 0 ? ` · +${moreToday} more today` : ''}
+              </span>
+              <div className="gl-na">
+                <button className="gl-rec" onClick={() => recordFromGlance(nextTask)}>Record it</button>
+                <button onClick={() => setOpenTaskId(nextTask.id)}>Details</button>
               </div>
-            );
-          })}
+            </div>
+          )}
         </section>
 
         <section>
           <h4>This week</h4>
           <div className="gl-week">
             {weekBars.map((w) => {
-              const h = Math.max(6, Math.min(64, w.done * 12 || w.due * 10 || 6));
+              const cls = w.done ? 'b' : w.owed ? 'b owed' : w.due ? 'b due' : 'b none';
               return (
                 <div className="d" key={w.iso} title={`${w.iso} · ${w.done} recorded · ${w.due} due`}>
-                  <span className="b" style={{ height: h }} />
-                  <span>{DOW[new Date(`${w.iso}T00:00:00.000Z`).getUTCDay()]}</span>
+                  <span className={cls} style={{ height: w.done ? 10 + Math.min(30, w.done * 8) : 10 }} />
+                  <span className="lbl">{DOW[new Date(`${w.iso}T00:00:00.000Z`).getUTCDay()]}</span>
                 </div>
               );
             })}
           </div>
-          <div className="gl-up" style={{ marginTop: 10 }}>
-            <span>Open now</span><b>{counts.open}</b>
-          </div>
-          <div className="gl-up">
-            <span>Recorded this month</span><b>{review.data?.done ?? '—'}</b>
-          </div>
+          <div className="gl-wsum"><b>{weekDone}</b> recorded <span>·</span> <b>{weekDue}</b> still due</div>
         </section>
-
-        <section>
-          <h4>Nothing is deleted</h4>
-          <p className="gl-none">Recording writes a timestamped row. Abandoning keeps the task and its reason. The ledger is append-only.</p>
-        </section>
-      </aside>
+      </aside>}
 
       {openTask && (
         <>

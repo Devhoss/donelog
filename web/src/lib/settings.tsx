@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import { useQuery } from '@tanstack/react-query';
 import { api } from './api';
 import { applyAppearance } from './tokens';
+import { setTimeFormat } from './timefmt';
 import type { AccentName, RowStyle, ThemeName } from './types';
 import { useUser } from './user';
 
@@ -63,10 +64,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const settings = remote.data;
     if (!settings) return;
+    setTimeFormat(settings.time_format === '12h' ? '12h' : '24h');
     setState((s) => ({
       theme: settings.theme ?? s.theme,
       accent: settings.accent ?? s.accent,
-      rowStyle: settings.row_style === 'ring' ? 'ring' : 'wash',
+      rowStyle: settings.row_style === 'ring' ? 'ring' : settings.row_style === 'wash' ? 'wash' : s.rowStyle,
     }));
   }, [remote.data]);
 

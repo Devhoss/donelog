@@ -15,6 +15,8 @@ export interface LiveSettings {
   tg_bot: string;
   tg_chat: string;
   tg_connected: boolean;
+  row_style?: 'wash' | 'ring';
+  time_format: '12h' | '24h';
   seq?: number;
 }
 
@@ -27,6 +29,8 @@ export interface SettingsPatch {
   phone_reminders?: boolean;
   week_start?: number;
   default_category_id?: number | null;
+  row_style?: 'wash' | 'ring';
+  time_format?: '12h' | '24h';
 }
 
 export class SettingsApiError extends Error {
@@ -81,6 +85,8 @@ export function normalizeSettings(raw: unknown): LiveSettings {
     tg_bot: (r.tg_bot as string) ?? '',
     tg_chat: (r.tg_chat as string) ?? '',
     tg_connected: !!r.tg_connected,
+    row_style: r.row_style === 'ring' ? 'ring' : 'wash',
+    time_format: r.time_format === '12h' ? '12h' : '24h',
     seq: typeof r.seq === 'number' ? (r.seq as number) : undefined,
   };
 }

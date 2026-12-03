@@ -73,6 +73,7 @@ export interface Settings {
   phone_reminders: boolean;
   week_start: string;
   row_style?: RowStyle;
+  time_format?: '12h' | '24h';
   default_category_id?: number;
   tg_bot: string;
   tg_chat: string;

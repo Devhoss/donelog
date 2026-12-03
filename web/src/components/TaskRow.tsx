@@ -1,3 +1,4 @@
+import { fmtClock, useTimeFormat } from '../lib/timefmt';
 import { useRef, useState } from 'react';
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { api, ApiError, AuthChangedError } from '../lib/api';
@@ -26,6 +27,23 @@ export function catColor(cat: Category | undefined): string {
 
 export function defaultDeferDate(now: Date, timezone: string): string {
   return addDaysInZone(todayInZone(now, timezone), 1);
+}
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/** "Nov 25" for a YYYY-MM-DD key. */
+export function shortDate(iso: string): string {
+  const d = new Date(`${iso}T00:00:00.000Z`);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${SHORT_MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+}
+
+/** "Fri" for a YYYY-MM-DD key. */
+export function shortDow(iso: string): string {
+  const d = new Date(`${iso}T00:00:00.000Z`);
+  if (Number.isNaN(d.getTime())) return '';
+  return SHORT_DAYS[d.getUTCDay()];
 }
 
 export function daysOpen(task: Task, todayStr?: string, timezone: string = DEFAULT_TIMEZONE): number {
@@ -169,21 +187,20 @@ export function TaskRow({ task, cat, onOpen, onComplete, onDefer, onMore }: {
   onDefer: (until: string) => void;
   onMore?: (event: { x: number; y: number }) => void;
 }) {
+  useTimeFormat();
   const { timezone } = useUser();
   const now = new Date();
   const today = todayInZone(now, timezone);
   const tomorrow = defaultDeferDate(now, timezone);
   const overdue = !!task.due_at && task.due_at < today && (task.status === 'open' || task.status === 'deferred');
   const soon = !!task.due_at && task.due_at === today;
-  const age = daysOpen(task, today, timezone);
   const dueTxt = task.due_at
     ? overdue
-      ? `${task.due_at}${task.due_time ? ' ' + task.due_time : ''} · overdue`
+      ? `${shortDate(task.due_at)} owed`
       : soon
         ? 'today'
-        : task.due_at
-    : 'no date';
-  const notesFirstLine = task.notes ? task.notes.split('\n')[0].trim() : '';
+        : `${shortDow(task.due_at)} ${shortDate(task.due_at)}`
+    : 'someday';
   const [dx, setDx] = useState(0);
   const start = useRef<{ x: number; y: number } | null>(null);
   const axis = useRef<'none' | 'x' | 'y'>('none');
@@ -259,9 +276,7 @@ export function TaskRow({ task, cat, onOpen, onComplete, onDefer, onMore }: {
               </>
             )}
             <span className={overdue ? 'over' : soon ? 'soon' : ''}>{dueTxt}</span>
-            {task.due_time && !overdue && <span className="time">{task.due_time}</span>}
-            <span className="sep">·</span>
-            <span title="Days since capture">{age}d open</span>
+            {task.due_time && <><span className="sep">·</span><span className="time">{fmtClock(task.due_time)}</span></>}
             {task.status === 'deferred' && (
               <span className="defb">
                 <i className="cdot" style={{ background: 'currentColor', margin: 0 }} />
@@ -272,7 +287,6 @@ export function TaskRow({ task, cat, onOpen, onComplete, onDefer, onMore }: {
             {task.recurrence !== 'none' && <span className="rec2"><IconRepeat width={11} height={11} /> {task.recurrence}</span>}
             {task.reminder_enabled && <span className="bell" aria-label="reminder"><IconBell width={11} height={11} /></span>}
           </div>
-          {notesFirstLine && <div className="row-note">{notesFirstLine}</div>}
         </div>
         <div className="row-acts">
           <button

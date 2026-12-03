@@ -6,7 +6,7 @@ import { TaskDrawer } from '../components/TaskDrawer';
 import type { Task, Category } from '../lib/types';
 import { useUser } from '../lib/user';
 import { addDaysInZone, todayInZone } from '../lib/timezone';
-import { IconCalendar, IconChevronDown, IconInbox, IconX } from '../components/icons';
+import { IconCheck, IconClock, IconFlag, IconInbox, IconX } from '../components/icons';
 
 export type TodayTab = 'today' | 'overdue' | 'next7' | 'all' | 'recurring' | 'nodate' | 'deferred';
 export type SortKey = 'due' | 'priority' | 'newest' | 'oldest' | 'category' | 'title' | 'manual';
@@ -15,6 +15,16 @@ export type SortKey = 'due' | 'priority' | 'newest' | 'oldest' | 'category' | 't
 export type Scope = 'due' | 'upcoming' | 'someday';
 /** The sidebar Views. Each one is an old predicate kept reachable by name. */
 export type ViewKey = 'next7' | 'all' | 'recurring' | 'deferred' | 'flagged';
+
+export const SORT_LABELS: Record<SortKey, string> = {
+  due: 'due',
+  priority: 'priority',
+  newest: 'newest',
+  oldest: 'oldest',
+  category: 'category',
+  title: 'title',
+  manual: 'manual',
+};
 
 export const VIEW_LABELS: Record<ViewKey, string> = {
   next7: 'Next 7 days',
@@ -37,6 +47,32 @@ const VIEW_TAB: Record<Exclude<ViewKey, 'flagged'>, TodayTab> = {
   recurring: 'recurring',
   deferred: 'deferred',
 };
+
+/** Per-day open/recorded counts for the week strip and group progress. */
+export function dayTotals(list: Task[]): Map<string, { open: number; done: number }> {
+  const m = new Map<string, { open: number; done: number }>();
+  const add = (iso: string, key: 'open' | 'done') => {
+    const row = m.get(iso) ?? { open: 0, done: 0 };
+    row[key] += 1;
+    m.set(iso, row);
+  };
+  for (const t of list) {
+    if (t.status === 'done') {
+      if (t.completed_at) add(t.completed_at.slice(0, 10), 'done');
+    } else if (t.status === 'open' && t.due_at) {
+      add(t.due_at, 'open');
+    }
+  }
+  return m;
+}
+
+/** The seven days of the account's current week, starting on its week_start. */
+export function weekDays(today: string, weekStart: number): string[] {
+  const todayDow = new Date(`${today}T00:00:00.000Z`).getUTCDay();
+  const sinceStart = (todayDow - weekStart + 7) % 7;
+  const start = addDaysInZone(today, -sinceStart);
+  return Array.from({ length: 7 }, (_, i) => addDaysInZone(start, i));
+}
 
 export function filterTodayTasks(tasks: Task[], tab: TodayTab, today: string): Task[] {
   if (tab === 'today') return tasks.filter((t) => !!t.due_at && t.due_at <= today);
@@ -85,6 +121,8 @@ export function Today({
   onViewChange,
   activeCat = null,
   onCatChange,
+  daySel: daySelProp = null,
+  onDaySelect,
 }: {
   focusTask?: { id: number; nonce: number } | null;
   onRecorded?: (task: Task) => void;
@@ -93,6 +131,9 @@ export function Today({
   onViewChange?: (view: ViewKey | null) => void;
   activeCat?: number | null;
   onCatChange?: (cat: number | null) => void;
+  /** Selected day from the week strip, which lives above the composer. */
+  daySel?: string | null;
+  onDaySelect?: (day: string | null) => void;
 }) {
   const { timezone } = useUser();
   const qc = useQueryClient();
@@ -102,8 +143,8 @@ export function Today({
   const [localCat, setLocalCat] = useState<number | null>(null);
   const [openId, setOpenId] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ task: Task; x: number; y: number } | null>(null);
-  const [daySel, setDaySel] = useState<string | null>(null);
-  const [weekOffset, setWeekOffset] = useState(0);
+  const daySel = daySelProp;
+  const setDaySel = (next: string | null) => onDaySelect?.(next);
 
   const view = activeView ?? localView;
   const catFilter = activeCat ?? localCat;
@@ -130,14 +171,6 @@ export function Today({
   }, []);
 
   const today = todayInZone(new Date(), timezone);
-
-  // A week strip that starts on the account's week_start, not on Sunday.
-  const week = useMemo(() => {
-    const todayDow = new Date(`${today}T00:00:00.000Z`).getUTCDay();
-    const sinceStart = (todayDow - weekStart + 7) % 7;
-    const start = addDaysInZone(today, sinceStart * -1 + weekOffset * 7);
-    return Array.from({ length: 7 }, (_, i) => addDaysInZone(start, i));
-  }, [today, weekOffset, weekStart]);
 
   const openTasks = useMemo(
     () => (all.data ?? []).filter((t) => t.status === 'open' || t.status === 'deferred'),
@@ -170,22 +203,7 @@ export function Today({
     return sorted;
   }, [openTasks, effectiveTab, flaggedOnly, catFilter, sort, categories.data, daySel, today]);
 
-  const totals = useMemo(() => {
-    const m = new Map<string, { open: number; done: number }>();
-    const add = (iso: string, key: 'open' | 'done') => {
-      const row = m.get(iso) ?? { open: 0, done: 0 };
-      row[key] += 1;
-      m.set(iso, row);
-    };
-    for (const t of all.data ?? []) {
-      if (t.status === 'done') {
-        if (t.completed_at) add(t.completed_at.slice(0, 10), 'done');
-      } else if (t.status === 'open' && t.due_at) {
-        add(t.due_at, 'open');
-      }
-    }
-    return m;
-  }, [all.data]);
+  const totals = useMemo(() => dayTotals(all.data ?? []), [all.data]);
 
   const grouped = useMemo(() => {
     const anchor = daySel ?? today;
@@ -260,12 +278,25 @@ export function Today({
           </button>
         )}
         <span className="spacer" />
-        <button className="chip" aria-pressed={flaggedOnly} onClick={() => setView(flaggedOnly ? null : 'flagged')}>
-          ⚑ Flagged
-        </button>
+        <label className="chip sortchip">
+          <span>Sort · {SORT_LABELS[sort]}</span>
+          <select
+            aria-label="Sort"
+            value={sort}
+            onChange={(e) => setSort(e.target.value as SortKey)}
+          >
+            <option value="due">due</option>
+            <option value="priority">priority</option>
+            <option value="newest">newest</option>
+            <option value="oldest">oldest</option>
+            <option value="category">category</option>
+            <option value="title">title</option>
+            <option value="manual">manual</option>
+          </select>
+        </label>
       </div>
 
-      <div className="chiprow" aria-label="Categories">
+      <div className="chiprow cats" aria-label="Categories">
         <button className="chip" aria-pressed={catFilter === null} onClick={() => setCatFilter(null)}>All</button>
         {visibleCategories.map((c) => (
           <button
@@ -278,52 +309,6 @@ export function Today({
             {c.name}
           </button>
         ))}
-        <span className="spacer" />
-        <select
-          aria-label="Sort"
-          className="mono"
-          value={sort}
-          onChange={(e) => setSort(e.target.value as SortKey)}
-          style={{ border: '1px solid var(--line)', borderRadius: 999, background: 'var(--bg2)', color: 'var(--dim)', fontSize: 11, padding: '6px 8px' }}
-        >
-          <option value="due">sort · due</option>
-          <option value="priority">sort · priority</option>
-          <option value="newest">sort · newest</option>
-          <option value="oldest">sort · oldest</option>
-          <option value="category">sort · category</option>
-          <option value="title">sort · title</option>
-          <option value="manual">sort · manual</option>
-        </select>
-      </div>
-
-      <div className="weekstrip" aria-label="Week">
-        <button className="icon-btn" aria-label="Previous week" onClick={() => setWeekOffset((w) => w - 1)}>
-          <IconChevronDown style={{ transform: 'rotate(90deg)' }} />
-        </button>
-        {week.map((iso) => {
-          const chip = dayChip(iso);
-          const counts = totals.get(iso);
-          return (
-            <button
-              key={iso}
-              className={`wday${iso === today ? ' today' : ''}${daySel === iso ? ' sel' : ''}`}
-              onClick={() => setDaySel(daySel === iso ? null : iso)}
-              aria-pressed={daySel === iso}
-              aria-label={longDay(iso)}
-            >
-              <span className="d">{chip.dow.slice(0, 2)}</span>
-              <span className="n">{chip.num}</span>
-              <span className="dot" style={{ background: counts?.open ? 'var(--warn)' : counts?.done ? 'var(--accent)' : 'transparent' }} />
-            </button>
-          );
-        })}
-        <button className="icon-btn" aria-label="Next week" onClick={() => setWeekOffset((w) => w + 1)}>
-          <IconChevronDown style={{ transform: 'rotate(-90deg)' }} />
-        </button>
-        <button className="daypick" onClick={() => setDaySel(null)} title="Back to today">
-          <IconCalendar />
-          <b>{daySel ? longDay(daySel) : 'All of today'}</b>
-        </button>
       </div>
 
       {all.isLoading && (
@@ -417,16 +402,36 @@ export function Today({
         <div
           className="ctxmenu"
           role="menu"
-          style={{ left: Math.min(menu.x - 160, window.innerWidth - 210), top: Math.min(menu.y + 6, window.innerHeight - 220) }}
+          style={{ left: Math.min(menu.x - 250, window.innerWidth - 264), top: Math.min(menu.y + 6, window.innerHeight - 260) }}
           onClick={(e) => e.stopPropagation()}
         >
-          <button role="menuitem" onClick={() => { setMenu(null); onOpenTask ? onOpenTask(menu.task.id) : setOpenId(menu.task.id); }}>Open details</button>
-          <button role="menuitem" onClick={() => { setMenu(null); record(menu.task); }}>Record as done</button>
-          <button role="menuitem" onClick={() => { setMenu(null); defer.mutate({ id: menu.task.id, until: addDaysInZone(today, 1) }); }}>
-            Defer to tomorrow
+          <div className="cm-head">{menu.task.title}</div>
+          <button role="menuitem" onClick={() => { setMenu(null); record(menu.task); }}>
+            <IconCheck /> Record it
           </button>
-          <button role="menuitem" onClick={() => { setMenu(null); defer.mutate({ id: menu.task.id, until: addDaysInZone(today, 7) }); }}>
-            Defer one week
+          <button role="menuitem" onClick={() => { setMenu(null); defer.mutate({ id: menu.task.id, until: addDaysInZone(today, 1) }); }}>
+            <IconClock /> Defer until tomorrow
+          </button>
+          <button
+            role="menuitem"
+            onClick={() => {
+              setMenu(null);
+              void api.updateTask(menu.task.id, { priority: menu.task.priority === 'flag' ? 'none' : 'flag' }).then(() => {
+                void all.refetch();
+              });
+            }}
+          >
+            <IconFlag /> {menu.task.priority === 'flag' ? 'Remove flag' : 'Flag urgent'}
+          </button>
+          <button
+            role="menuitem"
+            className="cm-danger"
+            onClick={() => {
+              setMenu(null);
+              onOpenTask ? onOpenTask(menu.task.id) : setOpenId(menu.task.id);
+            }}
+          >
+            <IconX /> Abandon…
           </button>
         </div>
       )}

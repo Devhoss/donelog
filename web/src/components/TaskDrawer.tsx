@@ -1,3 +1,4 @@
+import { useTimeFormat } from '../lib/timefmt';
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
@@ -55,6 +56,8 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
   onClose: () => void;
   onChanged: (t: Task) => void;
 }) {
+  const timeFormat = useTimeFormat();
+  const clockLang = timeFormat === '12h' ? 'en-US' : 'en-GB';
   const { timezone } = useUser();
   const [isMobile, setIsMobile] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 719px)').matches);
   useEffect(() => {
@@ -291,7 +294,7 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
         </div>
         <div className="field">
           <label htmlFor="f-time">Due time · optional</label>
-          <input id="f-time" type="time" value={dueTime} onChange={(e) => { setDueTime(e.target.value); void save({ due_time: e.target.value }); }} />
+          <input id="f-time" type="time" lang={clockLang} value={dueTime} onChange={(e) => { setDueTime(e.target.value); void save({ due_time: e.target.value }); }} />
         </div>
         <div className="field">
           <label htmlFor="f-rec">Recurrence</label>
@@ -332,7 +335,7 @@ export function TaskDrawer({ task, categories, onClose, onChanged }: {
           </div>
           <div className="field">
             <label htmlFor="f-remindat">remind_at · {timezone}</label>
-            <input id="f-remindat" type="datetime-local" value={remindAt} onChange={(e) => { setRemindAt(e.target.value); void save({ remind_at: e.target.value ? wallTimeToUtc(e.target.value, timezone) ?? '' : '' }); }} />
+            <input id="f-remindat" type="datetime-local" lang={clockLang} value={remindAt} onChange={(e) => { setRemindAt(e.target.value); void save({ remind_at: e.target.value ? wallTimeToUtc(e.target.value, timezone) ?? '' : '' }); }} />
           </div>
           <p style={{ margin: '8px 0 0', fontSize: 12, lineHeight: 1.55, color: 'var(--faint)' }}>Defaults to the due time when one is set, otherwise 09:00 local. Delivered by the <b>Telegram bot</b> in MVP; Web Push is a v2 swap behind the same scheduler.</p>
         </div>
