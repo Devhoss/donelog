@@ -37,10 +37,11 @@ describe('capture account timezone', () => {
     vi.setSystemTime(new Date('2026-11-08T02:30:00Z'));
     try {
       const client = new QueryClient();
+      // The clock appears once there is a draft (the bar is a single line while empty).
       const html = renderToStaticMarkup(createElement(
         QueryClientProvider,
         { client },
-        createElement(Capture, { categories: [] }),
+        createElement(Capture, { categories: [], initialText: 'Draft' }),
       ));
       const timeInput = html.match(/<input[^>]*type="time"[^>]*>/)?.[0];
 

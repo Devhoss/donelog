@@ -37,6 +37,29 @@ describe('capture parsing', () => {
     expect(parsed.reminder_enabled).toBe(false);
   });
 
+  it('accepts a bare "repeat" as a weekly cadence, flagged as implied', () => {
+    const parsed = parseCapture('Call mum tomorrow 11am repeat', CATS, NOW);
+    expect(parsed.recurrence).toBe('weekly');
+    expect(parsed.recurrence_implied).toBe(true);
+    expect(parsed.title).toBe('Call mum');
+  });
+
+  it('marks an explicit cadence as not implied and honours an override', () => {
+    const parsed = parseCapture('Stretch repeat daily', CATS, NOW);
+    expect(parsed.recurrence_implied).toBe(false);
+    expect(parsed.toInput('op', { recurrence: 'monthly' }).recurrence).toBe('monthly');
+  });
+
+  it('accepts "repeat <cadence>" and drops the keyword from the title', () => {
+    const daily = parseCapture('Stretch repeat daily', CATS, NOW);
+    expect(daily.recurrence).toBe('daily');
+    expect(daily.title).toBe('Stretch');
+
+    const monthly = parseCapture('Pay rent repeat monthly', CATS, NOW);
+    expect(monthly.recurrence).toBe('monthly');
+    expect(monthly.title).toBe('Pay rent');
+  });
+
   it('recognises weekly recurrence and #category', () => {
     const parsed = parseCapture('Dentist #health weekly', CATS, NOW);
     expect(parsed.category_id).toBe(5);

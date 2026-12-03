@@ -135,14 +135,13 @@ test('quick-add time defaults to the current account time', async ({ page }) => 
   const state = await page.request.get('/api/auth-state');
   expect((await state.json()).user.timezone).toBe('UTC');
   const expected = '16:42';
-  const time = page.getByLabel('Due time');
-  await expect(time).toHaveValue(expected);
 
   const request = page.waitForRequest((item) => item.url().endsWith('/api/tasks') && item.method() === 'POST');
   await page.getByRole('textbox', { name: 'Quick add' }).fill('Default timed task');
+  // The composer is a single line until there is a draft; typing reveals the clock.
+  await expect(page.getByLabel('Due time')).toHaveValue(expected);
   await page.getByRole('button', { name: 'Log it', exact: true }).click();
   expect((await request).postDataJSON()).toMatchObject({ due_time: expected });
-  await expect(time).toHaveValue(expected);
 });
 
 test('quick-add time follows typed times and clock overrides', async ({ page }) => {
