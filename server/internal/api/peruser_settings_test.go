@@ -216,6 +216,7 @@ func TestLegacySettingsRowCopiedToOwner(t *testing.T) {
   tg_connected INTEGER NOT NULL DEFAULT 0,
   tg_token TEXT,
   row_style TEXT NOT NULL DEFAULT 'wash',
+  time_format TEXT NOT NULL DEFAULT '24h',
   seq INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL DEFAULT ''
 )`); err != nil {

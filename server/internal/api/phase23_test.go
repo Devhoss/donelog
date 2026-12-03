@@ -124,6 +124,9 @@ func TestSettingsRoundTripAndInvalidEnum(t *testing.T) {
 	if s["week_start"] != float64(6) {
 		t.Fatalf("default week_start=%v want 6", s["week_start"])
 	}
+	if s["time_format"] != "24h" {
+		t.Fatalf("default time_format=%v want 24h", s["time_format"])
+	}
 	resp, err := env.do("PUT", "/api/settings", map[string]any{"theme": "charcoal", "accent": "green", "week_start": 0}, "")
 	if err != nil {
 		t.Fatal(err)
@@ -138,6 +141,13 @@ func TestSettingsRoundTripAndInvalidEnum(t *testing.T) {
 	}
 	if s2["week_start"] != float64(0) {
 		t.Fatalf("week_start round trip=%v want 0", s2["week_start"])
+	}
+	if _, err := env.do("PUT", "/api/settings", map[string]any{"time_format": "12h"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	s3, _ := getSettings(t, env)
+	if s3["time_format"] != "12h" {
+		t.Fatalf("time_format round trip=%v want 12h", s3["time_format"])
 	}
 	badTheme, err := env.do("PUT", "/api/settings", map[string]any{"theme": "invalid-theme"}, "")
 	if err != nil {

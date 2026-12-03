@@ -224,6 +224,14 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		patch.RowStyle = &s
 	}
+	if v, ok := raw["time_format"]; ok {
+		var s string
+		if err := json.Unmarshal(v, &s); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid time_format"})
+			return
+		}
+		patch.TimeFormat = &s
+	}
 	if v, ok := raw["default_category_id"]; ok {
 		patch.DefaultCatSet = true
 		if string(v) == "null" {

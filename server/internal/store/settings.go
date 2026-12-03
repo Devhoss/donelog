@@ -10,9 +10,10 @@ import (
 )
 
 var (
-	validThemes    = map[string]bool{"near-black": true, "charcoal": true, "paper": true}
-	validAccents   = map[string]bool{"white": true, "blue": true, "green": true, "pink": true, "orange": true, "purple": true, "cyan": true, "yellow": true, "indigo": true}
-	validRowStyles = map[string]bool{"wash": true, "ring": true}
+	validThemes      = map[string]bool{"near-black": true, "charcoal": true, "paper": true}
+	validAccents     = map[string]bool{"white": true, "blue": true, "green": true, "pink": true, "orange": true, "purple": true, "cyan": true, "yellow": true, "indigo": true}
+	validRowStyles   = map[string]bool{"wash": true, "ring": true}
+	validTimeFormats = map[string]bool{"12h": true, "24h": true}
 )
 
 type Settings struct {
@@ -25,6 +26,7 @@ type Settings struct {
 	PhoneReminders    bool    `json:"phone_reminders"`
 	WeekStart         int     `json:"week_start"`
 	RowStyle          string  `json:"row_style"`
+	TimeFormat        string  `json:"time_format"`
 	DefaultCategoryID *int64  `json:"default_category_id"`
 	TgBot             string  `json:"tg_bot"`
 	TgChat            string  `json:"tg_chat"`
@@ -44,6 +46,7 @@ type PublicSettings struct {
 	PhoneReminders    bool   `json:"phone_reminders"`
 	WeekStart         int    `json:"week_start"`
 	RowStyle          string `json:"row_style"`
+	TimeFormat        string `json:"time_format"`
 	DefaultCategoryID *int64 `json:"default_category_id"`
 	TgBot             string `json:"tg_bot"`
 	TgChat            string `json:"tg_chat"`
@@ -54,9 +57,9 @@ type PublicSettings struct {
 func (s Settings) Public() PublicSettings {
 	return PublicSettings{
 		Theme: s.Theme, Accent: s.Accent, DigestOn: s.DigestOn, DigestTime: s.DigestTime,
-		RemindDefault: s.RemindDefault, PhoneReminders: s.PhoneReminders, WeekStart: s.WeekStart, RowStyle: s.RowStyle,
+		RemindDefault: s.RemindDefault, PhoneReminders: s.PhoneReminders, WeekStart: s.WeekStart, RowStyle: s.RowStyle, TimeFormat: s.TimeFormat,
 		DefaultCategoryID: s.DefaultCategoryID,
-		TgBot: s.TgBot, TgChat: s.TgChat, TgConnected: s.TgConnected, Seq: s.Seq,
+		TgBot:             s.TgBot, TgChat: s.TgChat, TgConnected: s.TgConnected, Seq: s.Seq,
 	}
 }
 
@@ -69,6 +72,7 @@ type SettingsPatch struct {
 	PhoneReminders    *bool
 	WeekStart         *int
 	RowStyle          *string
+	TimeFormat        *string
 	DefaultCatSet     bool
 	DefaultCategoryID *int64
 }
@@ -124,7 +128,7 @@ func scanSettings(row interface{ Scan(dest ...any) error }) (Settings, error) {
 	var token sql.NullString
 	var updated sql.NullString
 	var userID sql.NullInt64
-	err := row.Scan(&userID, &st.Theme, &st.Accent, &digestOn, &st.DigestTime, &remindDefault, &phoneReminders, &st.WeekStart, &defCat, &st.TgBot, &st.TgChat, &tgConnected, &token, &st.Seq, &updated, &st.RowStyle)
+	err := row.Scan(&userID, &st.Theme, &st.Accent, &digestOn, &st.DigestTime, &remindDefault, &phoneReminders, &st.WeekStart, &defCat, &st.TgBot, &st.TgChat, &tgConnected, &token, &st.Seq, &updated, &st.RowStyle, &st.TimeFormat)
 	if err != nil {
 		return st, err
 	}
@@ -147,11 +151,11 @@ func scanSettings(row interface{ Scan(dest ...any) error }) (Settings, error) {
 	return st, nil
 }
 
-const userSettingsColumns = `user_id,theme,accent,digest_on,digest_time,remind_default,phone_reminders,week_start,default_category_id,tg_bot,tg_chat,tg_connected,tg_token,seq,updated_at,row_style`
+const userSettingsColumns = `user_id,theme,accent,digest_on,digest_time,remind_default,phone_reminders,week_start,default_category_id,tg_bot,tg_chat,tg_connected,tg_token,seq,updated_at,row_style,time_format`
 
 func defaultSettings(userID int64) Settings {
 	uid := userID
-	return Settings{ID: userID, Theme: "near-black", Accent: "white", DigestOn: true, DigestTime: "08:30", RemindDefault: true, PhoneReminders: true, WeekStart: 6, RowStyle: "wash", TgBot: "", TgChat: "", UserID: &uid}
+	return Settings{ID: userID, Theme: "near-black", Accent: "white", DigestOn: true, DigestTime: "08:30", RemindDefault: true, PhoneReminders: true, WeekStart: 6, RowStyle: "wash", TimeFormat: "24h", TgBot: "", TgChat: "", UserID: &uid}
 }
 
 func ensureUserSettingsTx(exec func(q string, args ...any) (sql.Result, error), userID int64) error {
@@ -186,6 +190,9 @@ func (s *Store) UpdateSettings(userID int64, p SettingsPatch) (PublicSettings, e
 	}
 	if p.RowStyle != nil && !validRowStyles[*p.RowStyle] {
 		return PublicSettings{}, fmt.Errorf("%w: invalid row_style", ErrBadRequest)
+	}
+	if p.TimeFormat != nil && !validTimeFormats[*p.TimeFormat] {
+		return PublicSettings{}, fmt.Errorf("%w: invalid time_format", ErrBadRequest)
 	}
 	now := s.now()
 	nowStr := fmtTime(now)
@@ -227,6 +234,9 @@ func (s *Store) UpdateSettings(userID int64, p SettingsPatch) (PublicSettings, e
 	if p.RowStyle != nil {
 		cur.RowStyle = *p.RowStyle
 	}
+	if p.TimeFormat != nil {
+		cur.TimeFormat = *p.TimeFormat
+	}
 	if p.DefaultCatSet {
 		if p.DefaultCategoryID != nil {
 			var n int
@@ -255,8 +265,8 @@ func (s *Store) UpdateSettings(userID int64, p SettingsPatch) (PublicSettings, e
 	if cur.PhoneReminders {
 		phoneReminders = 1
 	}
-	_, err = tx.Exec(`UPDATE user_settings SET theme=?,accent=?,digest_on=?,digest_time=?,remind_default=?,phone_reminders=?,week_start=?,default_category_id=?,row_style=?,seq=?,updated_at=? WHERE user_id=?`,
-		cur.Theme, cur.Accent, digestOn, cur.DigestTime, remindDef, phoneReminders, cur.WeekStart, cur.DefaultCategoryID, cur.RowStyle, seq, nowStr, userID)
+	_, err = tx.Exec(`UPDATE user_settings SET theme=?,accent=?,digest_on=?,digest_time=?,remind_default=?,phone_reminders=?,week_start=?,default_category_id=?,row_style=?,time_format=?,seq=?,updated_at=? WHERE user_id=?`,
+		cur.Theme, cur.Accent, digestOn, cur.DigestTime, remindDef, phoneReminders, cur.WeekStart, cur.DefaultCategoryID, cur.RowStyle, cur.TimeFormat, seq, nowStr, userID)
 	if err != nil {
 		return PublicSettings{}, err
 	}
