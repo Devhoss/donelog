@@ -34,3 +34,8 @@ docs-private/
 .codex
 .cloud-attachments
 .freebuff
+
+# Scratch capture output (parity and trial screenshots). The design mocks under
+# docs/design-reference/{01-prototype,04-responsive,app} stay tracked.
+docs/design-reference/parity/
+docs/design-reference/trial/
