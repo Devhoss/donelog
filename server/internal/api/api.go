@@ -251,6 +251,7 @@ func (a *API) routes() http.Handler {
 	mux.HandleFunc("POST /api/settings/telegram/connect", a.requireAuth(a.telegramConnect))
 	mux.HandleFunc("POST /api/settings/telegram/disconnect", a.requireAuth(a.telegramDisconnect))
 	mux.HandleFunc("GET /api/review", a.requireAuth(a.review))
+	mux.HandleFunc("GET /api/review/days", a.requireAuth(a.reviewDays))
 	mux.HandleFunc("GET /api/export.json", a.requireAuth(a.exportJSON))
 	mux.HandleFunc("GET /api/export/markdown", a.requireAuth(a.exportMarkdown))
 	mux.HandleFunc("GET /api/changes", a.requireAuth(a.changes))

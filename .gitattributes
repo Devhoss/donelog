@@ -1,0 +1,3 @@
+# Keep the files whose line endings are asserted by tests on LF, whatever the
+# developer's core.autocrlf setting is.
+.dockerignore text eol=lf

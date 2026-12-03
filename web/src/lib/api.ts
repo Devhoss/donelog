@@ -1,4 +1,4 @@
-import type { ChangesResult, CreateTaskInput, ReviewResult, Settings, Task, TaskView, UpdateTaskInput, Category } from './types';
+import type { ChangesResult, CreateTaskInput, ReviewDays, ReviewResult, Settings, Task, TaskView, UpdateTaskInput, Category } from './types';
 import { deviceLabel, isNative, normalizeServerUrl, readStoredServerUrl, readStoredToken, readStoredTokenWrite, writeStoredServerUrl, writeStoredToken, writeStoredTokenWrite } from './native';
 
 const rawBase = (import.meta.env.VITE_API_BASE as string | undefined) ?? '/';
@@ -556,6 +556,7 @@ export const api = {
       getSettings: () => req<{ settings: Settings }>('api/settings'),
     putSettings: (patch: Partial<Settings>) => req<{ settings: Settings }>('api/settings', { method: 'PUT', body: JSON.stringify(patch) }),
     getReview: (range = 'month') => req<ReviewResult>(`api/review?range=${range}`),
+    getReviewDays: (weeks = 12) => req<ReviewDays>(`api/review/days?weeks=${weeks}`),
 };
 
 export function eventsUrl(): string {

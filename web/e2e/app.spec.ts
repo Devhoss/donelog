@@ -22,11 +22,18 @@ async function signUp(page: Page) {
   return user;
 }
 
-async function accountHeaders(page: Page): Promise<Record<string, string>> {
-  const response = await page.request.get('/api/auth-state');
+async function accountHeaders(page: Page): Promise<Record<string, string>> {  const response = await page.request.get('/api/auth-state');
   expect(response.status()).toBe(200);
   const state = await response.json();
   return { 'X-Donelog-Account-ID': String(state.user.id) };
+}
+
+/** The design puts the Views (All open, Next 7 days, …) in the sidebar, so on a phone the menu opens first. */
+async function showAllOpen(page: Page): Promise<void> {
+  const width = page.viewportSize()?.width ?? 1280;
+  if (width < 900) await page.getByRole('button', { name: 'Open menu' }).click();
+  await page.getByRole('button', { name: /^All open/ }).first().click();
+  await expect(page.locator('.chip', { hasText: 'All open' })).toBeVisible();
 }
 
 async function seedLegacyOutbox(page: Page): Promise<void> {
@@ -82,7 +89,7 @@ test('signup and capture persist a server task', async ({ page }) => {
   const title = `Browser task ${Date.now()}`;
 
   await capture(page, title);
-  await page.getByRole('button', { name: /All open/ }).click();
+  await showAllOpen(page);
 
   await expect(listedTask(page, title)).toBeVisible();
   const me = await page.request.get('/api/me', { headers: await accountHeaders(page) });
@@ -94,7 +101,7 @@ test('web attachment downloads send the verified account header', async ({ page 
   await signUp(page);
   const title = `Attachment task ${Date.now()}`;
   await capture(page, title);
-  await page.getByRole('button', { name: /All open/ }).click();
+  await showAllOpen(page);
   await listedTask(page, title).click();
   await page.locator('#f-attachment').setInputFiles({
     name: 'account-download.txt',
@@ -128,14 +135,13 @@ test('quick-add time defaults to the current account time', async ({ page }) => 
   const state = await page.request.get('/api/auth-state');
   expect((await state.json()).user.timezone).toBe('UTC');
   const expected = '16:42';
-  const time = page.getByLabel('Due time');
-  await expect(time).toHaveValue(expected);
 
   const request = page.waitForRequest((item) => item.url().endsWith('/api/tasks') && item.method() === 'POST');
   await page.getByRole('textbox', { name: 'Quick add' }).fill('Default timed task');
+  // The composer is a single line until there is a draft; typing reveals the clock.
+  await expect(page.getByLabel('Due time')).toHaveValue(expected);
   await page.getByRole('button', { name: 'Log it', exact: true }).click();
   expect((await request).postDataJSON()).toMatchObject({ due_time: expected });
-  await expect(time).toHaveValue(expected);
 });
 
 test('quick-add time follows typed times and clock overrides', async ({ page }) => {
@@ -158,7 +164,7 @@ test('quick-add reminder clock follows a typed reminder time and manual edits', 
   await signUp(page);
   const input = page.getByRole('textbox', { name: 'Quick add' });
   const time = page.getByLabel('Due time');
-  const clockPill = page.locator('.cap-meta .pill.time');
+  const clockPill = page.locator('.cap-pills .pill.time');
 
   await input.fill('Call family Sunday remind 11am');
   await expect(time).toHaveValue('11:00');
@@ -186,18 +192,15 @@ test('long quick-add drafts keep the final line inside the editor', async ({ pag
   await expect.poll(() => input.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
   await expect.poll(() => page.evaluate(() => {
     const textarea = document.querySelector<HTMLTextAreaElement>('#capture-input')!;
-    const overlay = document.querySelector<HTMLElement>('.cap-hl')!;
-    const range = document.createRange();
-    range.selectNodeContents(overlay);
-    const lines = Array.from(range.getClientRects());
-    const finalLine = lines[lines.length - 1];
-    const overlayBounds = overlay.getBoundingClientRect();
+    const bar = document.querySelector<HTMLElement>('.capbar')!;
+    const tb = textarea.getBoundingClientRect();
+    const bb = bar.getBoundingClientRect();
     return {
-      heightDelta: textarea.clientHeight - overlay.clientHeight,
-      scrollDelta: textarea.scrollTop - overlay.scrollTop,
-      finalLineClipped: finalLine.bottom > overlayBounds.bottom + 0.5,
+      cappedHeight: textarea.clientHeight <= 84,
+      insideComposer: tb.bottom <= bb.bottom + 0.5,
+      noHorizontalOverflow: document.documentElement.scrollWidth <= window.innerWidth,
     };
-  })).toEqual({ heightDelta: 0, scrollDelta: 0, finalLineClipped: false });
+  })).toEqual({ cappedHeight: true, insideComposer: true, noHorizontalOverflow: true });
 });
 
 test('Reset clears local state without deleting the server task', async ({ page }) => {
@@ -205,9 +208,11 @@ test('Reset clears local state without deleting the server task', async ({ page 
   const title = `Reset survivor ${Date.now()}`;
   await capture(page, title);
 
-  await page.getByRole('button', { name: 'Reset', exact: true }).click();
-  await expect(page.getByRole('textbox', { name: 'Quick add' })).toBeVisible();
-  await page.getByRole('button', { name: /All open/ }).click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Reset local data…', exact: true }).click();
+  await page.getByRole('button', { name: 'Yes, reset this device', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Quick add' })).toBeVisible({ timeout: 20_000 });
+  await showAllOpen(page);
 
   await expect(listedTask(page, title)).toBeVisible();
 });
@@ -240,7 +245,7 @@ test('offline capture replays after connectivity returns', async ({ page, contex
   await context.setOffline(false);
   await page.reload();
   await expect(page.getByRole('textbox', { name: 'Quick add' })).toBeVisible();
-  await page.getByRole('button', { name: /All open/ }).click();
+  await showAllOpen(page);
 
   await expect(listedTask(page, title)).toBeVisible({ timeout: 15_000 });
 });
@@ -250,8 +255,8 @@ test('offline capture resets quick-add controls for the next task', async ({ pag
   await page.setViewportSize({ width: 411, height: 914 });
   await signUp(page);
   const input = page.getByRole('textbox', { name: 'Quick add' });
-  const flag = page.getByRole('button', { name: 'Flag', exact: true });
-  const remind = page.getByRole('button', { name: 'Remind', exact: true });
+  const flag = page.getByRole('button', { name: 'Flag as urgent', exact: true });
+  const remind = page.getByRole('button', { name: 'Remind me', exact: true });
   const time = page.getByLabel('Due time');
   const initialHeight = await input.evaluate((el) => getComputedStyle(el).height);
   const expectReset = async () => {
@@ -356,4 +361,67 @@ test('logging out in one tab clears another tab without restoring stale data', a
   await expect(other.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
   await expect(other.getByRole('textbox', { name: 'Quick add' })).toHaveCount(0);
   await other.close();
+});
+
+test('record then undo restores the task to the list', async ({ page }) => {
+  await signUp(page);
+  const title = `Record me ${Date.now()}`;
+  await capture(page, title);
+  await showAllOpen(page);
+
+  const row = page.locator('.row', { hasText: title });
+  await row.hover();
+  await row.getByRole('button', { name: `Record ${title}`, exact: true }).click();
+
+  const toast = page.locator('.toast.undo');
+  await expect(toast).toBeVisible();
+  await toast.getByRole('button', { name: 'UNDO' }).click();
+  await expect(page.locator('.list').getByText(title, { exact: true })).toBeVisible();
+});
+
+test('defer marks the row as deferred and keeps it in the ledger', async ({ page }) => {
+  await signUp(page);
+  const title = `Defer me ${Date.now()}`;
+  await capture(page, title);
+  await showAllOpen(page);
+
+  const row = page.locator('.row', { hasText: title });
+  await row.hover();
+  await row.getByRole('button', { name: `Defer ${title} to tomorrow`, exact: true }).click();
+  await expect(row.locator('.defb')).toContainText('deferred');
+
+  const headers = await accountHeaders(page);
+  await expect.poll(async () => {
+    const response = await page.request.get('/api/tasks?view=all', { headers });
+    const body = await response.json();
+    const found = body.tasks.find((t: { title: string }) => t.title === title);
+    return found?.status;
+  }).toBe('deferred');
+});
+
+test('layout holds at 390 / 820 / 1280 / 1600 in all three themes', async ({ page }) => {
+  test.setTimeout(240_000);
+  const pageErrors: string[] = [];
+  page.on('pageerror', (e) => pageErrors.push(String(e)));
+
+  await signUp(page);
+  const headers = await accountHeaders(page);
+  for (const theme of ['near-black', 'charcoal', 'paper']) {
+    for (const width of [390, 820, 1280, 1600]) {
+      const saved = await page.request.put('/api/settings', { headers, data: { theme } });
+      expect(saved.ok()).toBe(true);
+      await page.setViewportSize({ width, height: 900 });
+      await page.reload();
+      await expect(page.getByRole('textbox', { name: 'Quick add' })).toBeVisible();
+
+      // The theme arrives with the settings fetch after reload, so wait for it
+      // to settle instead of sampling the first painted frame.
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.dataset.theme), { message: `${theme} at ${width}` })
+        .toBe(theme);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow, `${theme} at ${width}`).toBeLessThanOrEqual(1);
+    }
+  }
+  expect(pageErrors).toEqual([]);
 });

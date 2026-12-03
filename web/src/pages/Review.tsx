@@ -1,187 +1,319 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../lib/api';
-import { CategoryBars, Donut, MonthlyBars } from '../components/charts';
-import { bestMonth, deriveAbandoned, deriveChartFoot, deriveKpis, deriveLongest, formatPct, monthLabel } from '../lib/review-data';
-import { useTheme } from '../lib/settings';
+import { deriveAbandoned, deriveChartFoot, deriveLongest, deriveMonthlyBars, monthLabel } from '../lib/review-data';
 import { useUser } from '../lib/user';
-import { dateKeyInZone } from '../lib/timezone';
+import { dateKeyInZone, todayInZone } from '../lib/timezone';
+import { Bars, CategoryBars, Heatmap, Tooltip, dayLabel, type TipData } from '../components/charts';
+import { IconChevronRight, IconLedger } from '../components/icons';
+import { focusMonthInLedger } from '../lib/ledger-focus';
+import { usePersistedState } from '../lib/ui-prefs';
 
-type Range = 'week' | 'month' | 'year' | 'all';
-
-const RANGES: [Range, string][] = [
-  ['week', 'This week'],
-  ['month', 'This month'],
-  ['year', 'This year'],
-  ['all', 'All time'],
+const WEEKS = 12;
+const RANGES: { key: string; label: string }[] = [
+  { key: 'week', label: 'Week' },
+  { key: 'month', label: 'Month' },
+  { key: 'year', label: 'Year' },
+  { key: 'all', label: 'All time' },
 ];
+const WEEKDAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-const RANGE_LABEL: Record<Range, string> = { week: 'this week', month: 'this month', year: 'this year', all: 'all time' };
-
-function Panel({ title, hint, children }: { title: string; hint: string; children: React.ReactNode }) {
-  return (
-    <section style={{ border: '1px solid var(--line)', borderRadius: 'var(--rad)', background: 'var(--surface)', padding: 16, minWidth: 0 }}>
-      <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600, letterSpacing: '-.01em', fontFamily: 'var(--sans, var(--ui))' }}>{title}</h3>
-      <div className="mono" style={{ color: 'var(--faint)', fontSize: 11, marginBottom: 14 }}>{hint}</div>
-      {children}
-    </section>
-  );
-}
-
-function Kpi({ k, v, d, c, suffix }: { k: string; v: React.ReactNode; d: string; c: string; suffix?: string }) {
-  return (
-    <div style={{ border: '1px solid var(--line)', borderRadius: 'var(--rad)', padding: '15px 16px', background: 'var(--surface)', position: 'relative', overflow: 'hidden' }}>
-      <div className="mono" style={{ fontSize: 10, letterSpacing: '.18em', textTransform: 'uppercase', color: 'var(--faint)' }}>{k}</div>
-      <div style={{ fontSize: 38, fontWeight: 600, letterSpacing: '-.04em', lineHeight: 1.1, marginTop: 6, fontVariantNumeric: 'tabular-nums', fontFamily: 'var(--sans, var(--ui))' }}>
-        {v}{suffix && <small style={{ fontSize: 17, color: 'var(--faint)', fontWeight: 400, marginLeft: 2 }}>{suffix}</small>}
-      </div>
-      <div style={{ fontSize: 12, color: 'var(--dim)', marginTop: 2 }}>{d}</div>
-      <span style={{ position: 'absolute', inset: 'auto 0 0 0', height: 2, background: c }} />
-    </div>
-  );
-}
-
-export function Review() {
-  const [range, setRange] = useState<Range>('month');
-  const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
-  const { state: themeState } = useTheme();
+export function Review({ onOpenTask, onGoLedger }: { onOpenTask?: (id: number) => void; onGoLedger?: () => void }) {
   const { timezone } = useUser();
-  const theme = themeState.theme;
+  const [tip, setTip] = useState<TipData | null>(null);
+  const [pickedDay, setPickedDay] = useState<string | null>(null);
+  const [pickedMonth, setPickedMonth] = useState<string | null>(null);
+  const [range, setRange] = usePersistedState('review.range', 'month', (v) => v === 'week' || v === 'month' || v === 'year' || v === 'all');
+  const [monthSheet, setMonthSheet] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!monthSheet) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMonthSheet(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [monthSheet]);
 
   const review = useQuery({ queryKey: ['review', range], queryFn: () => api.getReview(range) });
+  const days = useQuery({ queryKey: ['review', 'days', WEEKS], queryFn: () => api.getReviewDays(WEEKS) });
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => api.listCategories().then((r) => r.categories) });
+  const tasks = useQuery({ queryKey: ['tasks', 'all'], queryFn: () => api.listTasks('all').then((r) => r.tasks) });
 
+  const today = todayInZone(new Date(), timezone);
   const data = review.data;
-  const kpis = useMemo(() => (data ? deriveKpis(data) : null), [data]);
-  const colors = useMemo(() => new Map((categories.data ?? []).map((c) => [c.id, c.color])), [categories.data]);
+
+  const bars = useMemo(() => (data ? deriveMonthlyBars(data) : []), [data]);
+  const foot = useMemo(() => (data ? deriveChartFoot(data.monthly) : null), [data]);
   const longest = useMemo(() => (data ? deriveLongest(data) : []), [data]);
   const abandoned = useMemo(() => (data ? deriveAbandoned(data) : []), [data]);
-  const foot = useMemo(() => (data ? deriveChartFoot(data.monthly ?? []) : null), [data]);
-  const seriesNote = useMemo(() => {
-    if (!data || !foot) return 'last 12 months';
-    const bm = bestMonth(data.monthly ?? []);
-    return `${foot.total} items closed in the last 12 months${bm ? ` · best month ${monthLabel(bm)}` : ''} · each recurring instance counted separately`;
-  }, [data, foot]);
 
-  // Mechanism: persist the chosen month to sessionStorage and broadcast an event so the DoneLog view can apply it.
-  const goToDoneLog = (month: string) => {
-    try {
-      sessionStorage.setItem('donelog:logMonth', month);
-    } catch {}
-    try {
-      window.dispatchEvent(new CustomEvent('donelog:focus-month', { detail: { month } }));
-    } catch {}
-    try {
-      const btn = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent?.trim() === 'DoneLog');
-      btn?.click();
-    } catch {}
-  };
+  // Every live category gets a row, including the quiet ones: a zero is
+  // information, and an empty track says "nothing here" faster than absence.
+  const catBars = useMemo(() => {
+    const cats = (categories.data ?? []).filter((c) => !c.archived);
+    const done = new Map((data?.by_category ?? []).map((c) => [c.category_id ?? 0, c.done]));
+    const rows = cats.map((c) => ({
+      id: c.id,
+      name: c.name,
+      color: c.color,
+      done: done.get(c.id) ?? 0,
+      max: 0,
+    }));
+    for (const c of data?.by_category ?? []) {
+      if (c.category_id == null || rows.some((r) => r.id === c.category_id)) continue;
+      rows.push({ id: c.category_id, name: c.name, color: 'var(--faint)', done: c.done, max: 0 });
+    }
+    return rows.sort((a, b) => b.done - a.done || a.name.localeCompare(b.name));
+  }, [data, categories.data]);
+
+  const busiest = useMemo(() => {
+    const counts = new Array(7).fill(0);
+    for (const d of days.data?.days ?? []) {
+      counts[new Date(`${d.date}T00:00:00.000Z`).getUTCDay()] += d.done;
+    }
+    let best = 0;
+    counts.forEach((v, i) => {
+      if (v > counts[best]) best = i;
+    });
+    return { name: WEEKDAY[best], n: counts[best] };
+  }, [days.data]);
+
+  const colorFor = useMemo(() => {
+    const catOf = new Map((tasks.data ?? []).map((t) => [t.id, t.category_id]));
+    const byId = new Map((categories.data ?? []).map((c) => [c.id, c.color]));
+    return (id: number) => byId.get(catOf.get(id) ?? -1) ?? 'var(--faint)';
+  }, [tasks.data, categories.data]);
+
+  const heatDays = useMemo(
+    () =>
+      (days.data?.days ?? []).map((d) => ({
+        date: d.date,
+        done: d.done,
+        items: (d.items ?? []).map((i) => ({ ...i, color: colorFor(i.id) })),
+      })),
+    [days.data, colorFor],
+  );
+
+  // "4% of November's 47" — the hover panel needs the month's own total.
+  const heatSub = useMemo(() => {
+    const totals = new Map((data?.monthly ?? []).map((m) => [m.month, m.done]));
+    return (date: string, done: number) => {
+      const key = date.slice(0, 7);
+      const total = totals.get(key) ?? 0;
+      if (!done || !total) return undefined;
+      const name = MONTH_FULL[Number(key.slice(5, 7)) - 1] ?? key;
+      return `${Math.round((done / total) * 100)}% of ${name}'s ${total}`;
+    };
+  }, [data]);
+  const picked = pickedDay ? heatDays.find((d) => d.date === pickedDay) : null;
+
+  if (review.isError || !data) {
+    return (
+      <div className="errcard" role="alert">
+        <div className="eic">!</div>
+        <h3>Could not load Review</h3>
+        <p>The server did not answer. Nothing is lost — try again when it is back.</p>
+        <div className="eb">
+          <button onClick={() => void review.refetch()}>Try again</button>
+          {onGoLedger && <button className="g" onClick={onGoLedger}>Open the ledger</button>}
+        </div>
+      </div>
+    );
+  }
+
+  const rate = Math.round((data.completion_rate ?? 0) * 100);
+  const monthKey = data.monthly.length ? data.monthly[data.monthly.length - 1].month : '';
+  const lead = catBars[0];
+  const rangeLabel = range === 'week' ? 'this week' : range === 'month' ? 'this month' : range === 'year' ? 'this year' : 'all time';
 
   return (
-    <div>
-      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 18, flexWrap: 'wrap', marginBottom: 18 }}>
-        <p style={{ fontFamily: 'var(--serif)', fontSize: 34, lineHeight: 1.1, letterSpacing: '-.02em', margin: 0, maxWidth: 520 }}>
-          A changelog of a life, <em style={{ color: 'var(--ok)', fontStyle: 'italic' }}>kept</em>.
-        </p>
-        <span style={{ flex: 1 }} />
-        <div className="seg" role="tablist" aria-label="Review range" style={{ minWidth: 0, flexShrink: 1 }}>
-          {RANGES.map(([k, label]) => (
-            <button key={k} role="tab" aria-selected={range === k} aria-pressed={range === k} onClick={() => setRange(k)}>
-              {label}
+    <div className="review">
+      <header className="pagehead">
+        <span className="kick">A changelog of a life</span>
+        <h1>Kept, <em>counted.</em></h1>
+        <div className="chiprow">
+          {RANGES.map((r) => (
+            <button key={r.key} className="chip" aria-pressed={range === r.key} onClick={() => setRange(r.key)}>
+              {r.label}
             </button>
           ))}
         </div>
+        <p className="insight">
+          <b>{busiest.name}</b> is your busiest day.{' '}
+          {lead ? (
+            <>
+              <b style={{ color: lead.color }}>{lead.name}</b> leads with <b>{lead.done}</b> of <b>{data.done}</b> items {rangeLabel}.
+            </>
+          ) : (
+            <>Nothing recorded {rangeLabel} yet.</>
+          )}
+        </p>
+      </header>
+
+      <div className="kpis" key={`kpis-${range}`}>
+        <div className="kpi" style={{ ['--c' as string]: 'var(--ok)', ['--i' as string]: 0 }}>
+          <div className="k">Recorded</div>
+          <div className="v">{data.done}</div>
+          <div className="d">closed {rangeLabel}</div>
+        </div>
+        <div className="kpi" style={{ ['--c' as string]: 'var(--danger)', ['--i' as string]: 1 }}>
+          <div className="k">Abandoned</div>
+          <div className="v">{data.abandoned}</div>
+          <div className="d">kept with a reason</div>
+        </div>
+        <div className="kpi" style={{ ['--c' as string]: 'var(--info)', ['--i' as string]: 2 }}>
+          <div className="k">Still open</div>
+          <div className="v">{data.still_open}</div>
+          <div className="d">{data.overdue} owed</div>
+        </div>
+        <div className="kpi" style={{ ['--c' as string]: 'var(--warn)', ['--i' as string]: 3 }}>
+          <div className="k">Completion</div>
+          <div className="v">{rate}<small>%</small></div>
+          <div className="d">of closed items</div>
+        </div>
       </div>
 
-      {review.isLoading && <p>Loading…</p>}
-      {review.isError && (
-        <div className="empty">
-          Could not load review. <button className="btn" onClick={() => void review.refetch()}>Retry</button>
-        </div>
-      )}
-
-      {data && kpis && foot && (
-        <>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,minmax(0,1fr))', gap: 12, marginBottom: 14 }} className="review-kpis">
-            <Kpi k="Done" v={kpis.done} d={`closed ${RANGE_LABEL[range]}`} c="var(--ok)" />
-            <Kpi k="Abandoned" v={kpis.abandoned} d="kept with a reason" c="var(--danger)" />
-            <Kpi k="Still open" v={kpis.stillOpen} d={`${kpis.overdue} overdue`} c="var(--info)" />
-            <Kpi k="Completion" v={formatPct(kpis.completionRate)} d={`${kpis.done} of ${kpis.done + kpis.abandoned} closed items`} c="var(--warn)" />
+      <div className="review-grid" key={`grid-${range}`}>
+        <section className="rcard" style={{ ['--i' as string]: 0 }}>
+          <h3>Recorded days</h3>
+          <div className="ph">
+            last {WEEKS} weeks · tap a day
           </div>
+          <Heatmap
+            days={heatDays}
+            weeks={WEEKS}
+            weekStart={6}
+            today={today}
+            onTip={setTip}
+            subFor={(d) => heatSub(d.date, d.done)}
+            onSelect={(d) => {
+              setPickedDay(d.date);
+              setPickedMonth(null);
+            }}
+          />
+          <div style={{ marginTop: 12, minHeight: 34 }}>
+            {picked ? (
+              <div>
+                <div className="mono" style={{ fontSize: 10.5, color: 'var(--faint)', letterSpacing: '.12em' }}>
+                  {dayLabel(picked.date).toUpperCase()} · {picked.done} recorded
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 5 }}>
+                  {(picked.items ?? []).map((i) => (
+                    <button
+                      key={i.id}
+                      onClick={() => onOpenTask?.(i.id)}
+                      style={{ border: 0, background: 'none', color: 'var(--dim)', textAlign: 'left', fontSize: 12.5, cursor: 'pointer', padding: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                    >
+                      · {i.title}
+                    </button>
+                  ))}
+                  {(picked.items ?? []).length === 0 && <span style={{ fontSize: 12.5, color: 'var(--faint)' }}>Nothing recorded that day.</span>}
+                </div>
+              </div>
+            ) : (
+              <span style={{ fontSize: 12, color: 'var(--faint)' }}>Tap a square for the day’s rows.</span>
+            )}
+          </div>
+        </section>
 
-          {selectedMonth && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, background: 'var(--surface-2)', border: '1px solid var(--line)', borderRadius: 12, padding: '10px 12px', marginBottom: 14 }}>
-              <span style={{ fontSize: 13.5 }}>
-                Month <b>{monthLabel(selectedMonth)}</b> selected
+        <section className="rcard" style={{ ['--i' as string]: 1 }}>
+          <h3>Items done per month</h3>
+          <div className="ph">last 12 months · tap a month to open it in the Ledger</div>
+          <Bars
+            bars={bars.map((b) => ({ key: b.month, short: b.short, label: b.label, value: b.done, max: b.max }))}
+            onTip={setTip}
+            selected={pickedMonth}
+            onSelect={(k) => {
+              setPickedMonth(pickedMonth === k ? null : k);
+              setPickedDay(null);
+              setTip(null);
+              if (pickedMonth !== k) setMonthSheet(k);
+            }}
+          />
+          <div className="rfoot">
+            <div><b>{foot?.avgLabel ?? '0.0'}</b><span>avg / mo</span></div>
+            <div><b>{foot?.longestStreak ?? 0} mo</b><span>streak</span></div>
+            <div><b>{foot?.thisMonth ?? 0}</b><span>this month</span></div>
+          </div>
+        </section>
+
+        <section className="rcard" style={{ ['--i' as string]: 2 }}>
+          <h3>By category</h3>
+          <div className="ph">records closed {rangeLabel}</div>
+          <CategoryBars bars={catBars} />
+        </section>
+
+        <section className="rcard" style={{ ['--i' as string]: 3 }}>
+          <h3>Longest open</h3>
+          <div className="ph">the owed ones, oldest first</div>
+          {longest.length === 0 && <p style={{ fontSize: 13, color: 'var(--faint)' }}>Nothing open. Clean slate.</p>}
+          <div>
+            {longest.map((t, i) => (
+              <button
+                key={t.id}
+                className="mini-row"
+                style={{ ['--i' as string]: i, border: 0, background: 'none', width: '100%', textAlign: 'left', cursor: 'pointer', color: 'var(--text)' }}
+                onClick={() => onOpenTask?.(t.id)}
+              >
+                <span className="cdot" style={{ background: colorFor(t.id) }} />
+                <span className="g">{t.title}</span>
+                <span className={`days${t.daysOpen > 30 ? ' hot' : ''}`}>{t.daysOpen}d open</span>
+                <IconChevronRight width={13} height={13} />
+              </button>
+            ))}
+          </div>
+          <div className="rfoot">
+            <div><b>{data.skipped}</b><span>skipped</span></div>
+            <div><b>{data.overdue}</b><span>overdue</span></div>
+          </div>
+        </section>
+
+        <section className="rcard" style={{ ['--i' as string]: 4 }}>
+          <h3>Abandoned — kept with reasons</h3>
+          <div className="ph">abandoning keeps the row and the reason forever</div>
+          {abandoned.length === 0 && <p style={{ fontSize: 13, color: 'var(--faint)' }}>Nothing abandoned in this range.</p>}
+          {abandoned.map((t) => (
+            <div key={t.id} className="mini-row" style={{ alignItems: 'flex-start' }}>
+              <span className="g" style={{ whiteSpace: 'normal' }}>
+                <b style={{ fontWeight: 500 }}>{t.title}</b>
+                <div style={{ fontSize: 12, color: 'var(--dim)', fontStyle: 'italic', marginTop: 3 }}>“{t.reason}”</div>
               </span>
-              <span style={{ flex: 1 }} />
-              <button className="btn" onClick={() => setSelectedMonth(null)}>Clear</button>
-              <button className="btn primary" onClick={() => goToDoneLog(selectedMonth)}>View in Done Log</button>
+              {t.abandonedAt && (
+                <span className="mono" style={{ fontSize: 10, color: 'var(--faint)' }}>
+                  {(dateKeyInZone(String(t.abandonedAt), timezone) ?? String(t.abandonedAt)).slice(5)}
+                </span>
+              )}
             </div>
-          )}
+          ))}
+        </section>
+      </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.35fr) minmax(0,1fr)', gap: 12, alignItems: 'start' }} className="review-panels">
-            <Panel title="Items done per month" hint={seriesNote}>
-              <MonthlyBars review={data} selected={selectedMonth} theme={theme} onSelect={(m) => { setSelectedMonth((prev) => (prev === m ? null : m)); goToDoneLog(m); }} />
-              <div style={{ display: 'flex', gap: 22, marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--line-soft)', flexWrap: 'wrap' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  <b style={{ fontSize: 17, fontWeight: 600 }}>{foot.avgLabel}</b>
-                  <span className="mono" style={{ fontSize: 9.5, letterSpacing: '.14em', textTransform: 'uppercase', color: 'var(--faint)' }}>avg / month</span>
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  <b style={{ fontSize: 17, fontWeight: 600 }}>{foot.longestStreak} mo</b>
-                  <span className="mono" style={{ fontSize: 9.5, letterSpacing: '.14em', textTransform: 'uppercase', color: 'var(--faint)' }}>longest streak</span>
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  <b style={{ fontSize: 17, fontWeight: 600 }}>{foot.thisMonth}</b>
-                  <span className="mono" style={{ fontSize: 9.5, letterSpacing: '.14em', textTransform: 'uppercase', color: 'var(--faint)' }}>this month</span>
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  <b style={{ fontSize: 17, fontWeight: 600 }}>{data.abandoned ?? 0}</b>
-                  <span className="mono" style={{ fontSize: 9.5, letterSpacing: '.14em', textTransform: 'uppercase', color: 'var(--faint)' }}>abandoned in period</span>
-                </div>
-                <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', minWidth: 0 }}>
-                  <span style={{ fontSize: 11, color: 'var(--faint)' }}>click a column to open that month in the Done Log</span>
-                </div>
-              </div>
-            </Panel>
-            <Panel title="Completion rate" hint="done ÷ (done + abandoned)">
-              <Donut review={data} rangeLabel={RANGE_LABEL[range]} theme={theme} />
-              <div className="mono" style={{ marginTop: 22, fontSize: 9.5, letterSpacing: '.18em', textTransform: 'uppercase', color: 'var(--faint)' }}>By category</div>
-              <div style={{ marginTop: 12 }}>
-                <CategoryBars review={data} colors={colors} />
-              </div>
-            </Panel>
-            <Panel title="Still open the longest" hint="the avoided items · days since capture">
-              {longest.length === 0 && <p style={{ color: 'var(--faint)', fontSize: 13 }}>Nothing open. Capture something in Today.</p>}
-              {longest.slice(0, 6).map((t) => (
-                <div key={t.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 0', borderBottom: '1px solid var(--line-soft)', fontSize: 13.5 }}>
-                  <span className="cat-dot" style={{ background: 'var(--accent)' }} />
-                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.title}</span>
-                  <span className="mono" style={{ fontSize: 11.5, color: t.daysOpen > 60 ? 'var(--danger)' : 'var(--warn)' }}>{t.daysOpen}d</span>
-                </div>
-              ))}
-            </Panel>
-            <Panel title="Abandoned, with reasons" hint="visible here only · never deleted">
-              {abandoned.length === 0 && <p style={{ color: 'var(--faint)', fontSize: 13 }}>Nothing abandoned {RANGE_LABEL[range]}.</p>}
-              {abandoned.slice(0, 6).map((t) => {
-                const date = dateKeyInZone(t.abandonedAt, timezone)?.slice(5) ?? '';
-                return (
-                  <div key={t.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, padding: '9px 0', borderBottom: '1px solid var(--line-soft)', fontSize: 13.5 }}>
-                    <span className="cat-dot" style={{ background: 'var(--danger)', marginTop: 6 }} />
-                    <span style={{ flex: 1, minWidth: 0 }}>
-                      <span style={{ display: 'block' }}>{t.title}</span>
-                      <span style={{ display: 'block', color: 'var(--faint)', fontSize: 12, fontStyle: 'italic', marginTop: 2 }}>&ldquo;{t.reason}&rdquo;</span>
-                    </span>
-                    {date && <span className="mono" style={{ fontSize: 11.5, color: 'var(--faint)' }}>{date}</span>}
-                  </div>
-                );
-              })}
-            </Panel>
+      {monthSheet && (
+        <>
+          <button className="scrim on monthpop" aria-label="Close month actions" onClick={() => setMonthSheet(null)} />
+          <div className="asheet on" role="dialog" aria-modal="true" aria-label="Month selected">
+            <div className="cap">Month selected</div>
+            <div className="grp">
+              <button
+                onClick={() => {
+                  const month = monthSheet;
+                  setMonthSheet(null);
+                  setPickedMonth(null);
+                  focusMonthInLedger(month);
+                  onGoLedger?.();
+                }}
+              >
+                <IconLedger width={16} height={16} />
+                Open {monthLabel(monthSheet)} in the Ledger
+              </button>
+            </div>
           </div>
         </>
       )}
-      <style>{`@media (max-width: 1180px){ .review-panels{ grid-template-columns: minmax(0,1fr) !important; } .review-kpis{ grid-template-columns: repeat(2,minmax(0,1fr)) !important; } }`}</style>
+
+      <Tooltip tip={tip} />
     </div>
   );
 }

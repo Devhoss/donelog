@@ -134,6 +134,9 @@ export function Login({ onDone }: { onDone: () => void }) {
     try {
       const res = await api.signup(email.trim(), username.trim(), password);
       await completeSignIn(normalizeMe(res as unknown), qc, setUser, onDone);
+      // A brand-new account starts on the design's defaults; existing accounts
+      // keep whatever they already saved. Best effort: sign-in already finished.
+      void api.putSettings({ accent: 'blue', row_style: 'wash' }).catch(() => {});
     } catch (err: any) {
       if (err instanceof AuthChangedError) return;
       if (err?.status === 409) setErr('That email or username is already taken.');

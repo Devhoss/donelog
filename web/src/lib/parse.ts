@@ -20,11 +20,13 @@ export interface ParsedCapture {
   due_at?: string;
   due_time?: string;
   recurrence: Recurrence;
+  /** `repeat` typed without a cadence: resolved to weekly, but the user has not said so. */
+  recurrence_implied: boolean;
   priority: Priority;
   remind_at?: string;
   reminder_enabled: boolean;
   tokens: Token[];
-  toInput: (clientOpId: string, overrides?: { dueTime?: string; reminderEnabled?: boolean; reminderTime?: string }) => CreateTaskInput;
+  toInput: (clientOpId: string, overrides?: { dueTime?: string; reminderEnabled?: boolean; reminderTime?: string; recurrence?: Recurrence }) => CreateTaskInput;
 }
 
 const SYSTEM_TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || DEFAULT_TIMEZONE;
@@ -59,6 +61,7 @@ export function parseCapture(raw: string, categories: Category[], now: Date = ne
   let category_name: string | undefined;
   let priority: Priority = 'none';
   let recurrence: Recurrence = 'none';
+  let recurrence_implied = false;
   let reminder_enabled = false;
   let remind_at: string | undefined;
   let due_at: string | undefined;
@@ -87,6 +90,17 @@ export function parseCapture(raw: string, categories: Category[], now: Date = ne
   while ((m = flagRe.exec(raw))) {
     priority = 'flag';
     mask(m.index, m.index + m[0].length, 'flag');
+  }
+
+  // The hint row advertises a bare `repeat`, so accept it with or without a
+  // cadence: `repeat daily`, `repeat weekly`, … and `repeat` on its own, which
+  // defaults to weekly (the token row shows the resolved cadence).
+  const repeatRe = /\brepeat\b(?:\s+(daily|weekly|monthly|yearly)\b)?/gi;
+  while ((m = repeatRe.exec(raw))) {
+    const cadence = (m[1]?.toLowerCase() as Recurrence) ?? 'weekly';
+    if (!m[1]) recurrence_implied = true;
+    if (recurrence === 'none') recurrence = cadence;
+    mask(m.index, m.index + m[0].length, 'recurrence', cadence);
   }
 
   for (const [re, val] of RECURRENCE_WORDS) {
@@ -157,6 +171,7 @@ export function parseCapture(raw: string, categories: Category[], now: Date = ne
   title = title.replace(/\s{2,}/g, ' ').trim();
 
   const captured = { title, category_id, category_name, due_at, due_time, recurrence, priority, remind_at, reminder_enabled };
+  const recurrenceImplied = recurrence_implied && recurrence !== 'none';
 
   return {
     input: raw,
@@ -166,12 +181,14 @@ export function parseCapture(raw: string, categories: Category[], now: Date = ne
     due_at: captured.due_at,
     due_time: captured.due_time,
     recurrence: captured.recurrence as Recurrence,
+    recurrence_implied: recurrenceImplied,
     priority: captured.priority as Priority,
     remind_at: captured.remind_at,
     reminder_enabled: captured.reminder_enabled,
     tokens,
     toInput: (clientOpId, overrides) => {
       const dueTime = overrides?.dueTime ?? captured.due_time;
+      const recurrence = overrides?.recurrence ?? captured.recurrence;
       const reminderEnabled = overrides?.reminderEnabled ?? captured.reminder_enabled;
       let remindAt: string | undefined;
       if (overrides?.reminderTime !== undefined) {
@@ -193,7 +210,7 @@ export function parseCapture(raw: string, categories: Category[], now: Date = ne
         priority: captured.priority as Priority,
         due_at: captured.due_at,
         due_time: dueTime,
-        recurrence: captured.recurrence as Recurrence,
+        recurrence: recurrence as Recurrence,
         remind_at: remindAt,
         reminder_enabled: reminderEnabled,
       };

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ACCENT_HEX, ACCENT_NAMES, THEMES, accentForTheme, contrastRows, hueOnTheme, ratio } from '../lib/contrast';
+import { ACCENT_HEX, ACCENT_NAMES, THEMES, accentForTheme, hueOnTheme } from '../lib/contrast';
 import { useTheme } from '../lib/settings';
 import { CredentialPersistenceError, ServerSwitchError, api, captureAuth, getApiBase, isAuthCurrent, switchNativeServer } from '../lib/api';
 import { isNative, normalizeServerUrl } from '../lib/native';
@@ -12,7 +12,8 @@ import { deactivateOfflineIdentity, captureOfflineIdentity, currentOfflineScope,
 import { accountIdFromScope, discardLegacyOutbox, listLegacyOutbox, recoverLegacyOutbox, type LegacyOutboxSummary } from '../lib/db';
 import { syncNow } from '../lib/sync';
 import { useUser } from '../lib/user';
-import { COMMON_TIMEZONES, fmtUserTime, isValidTimezone, resolveTimezone, todayInZone } from '../lib/timezone';
+import { COMMON_TIMEZONES, fmtUserTime, resolveTimezone, todayInZone } from '../lib/timezone';
+import { fmtClock, setTimeFormat as applyTimeFormat, useTimeFormat } from '../lib/timefmt';
 import {
   cancelLocalReminders,
   getLocalReminderStatus,
@@ -27,42 +28,33 @@ import {
 } from '../lib/reminders';
 
 const THEME_CARDS: [ThemeName, string, string][] = [
-  ['near-black', 'Near-black', 'black base · charcoal cards'],
-  ['charcoal', 'Charcoal', 'softer dark grey'],
-  ['paper', 'Paper', 'daylight · off-white'],
+  ['near-black', 'Near-black', 'black base'],
+  ['charcoal', 'Charcoal', 'softer grey'],
+  ['paper', 'Paper', 'off-white'],
 ];
 
 function Card({ title, hint, children }: { title: string; hint: string; children: React.ReactNode }) {
   return (
-    <section style={{ background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 'var(--rad)', padding: 16 }}>
-      <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600, letterSpacing: '-.01em', fontFamily: 'var(--sans, var(--ui))' }}>{title}</h3>
-      <div className="mono" style={{ color: 'var(--faint)', fontSize: 11, marginBottom: 14, lineHeight: 1.5 }}>{hint}</div>
+    <section className="scard">
+      <h3>{title}</h3>
+      <div className="hint">{hint}</div>
       {children}
     </section>
   );
 }
 
-function Sect({ children }: { children: React.ReactNode }) {
-  return <div className="mono" style={{ margin: '22px 0 12px', fontSize: 9.5, letterSpacing: '.18em', textTransform: 'uppercase', color: 'var(--faint)' }}>{children}</div>;
-}
-
 function Switch({ on, label, onChange, disabled = false }: { on: boolean; label: string; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
     <button
+      type="button"
+      role="switch"
+      className="switch"
       disabled={disabled}
+      aria-checked={on}
       aria-pressed={on}
       aria-label={label}
       onClick={() => onChange(!on)}
-      style={{
-        width: 38, height: 22, borderRadius: 999, background: on ? 'var(--accent)' : 'var(--raise)',
-        border: '1px solid var(--line)', position: 'relative', flex: 'none', transition: '.18s', cursor: 'pointer', padding: 0,
-      }}
-    >
-      <span style={{
-        position: 'absolute', top: 2, left: on ? 18 : 2, width: 16, height: 16, borderRadius: '50%',
-        background: on ? 'var(--accent-ink)' : 'var(--faint)', transition: '.18s',
-      }} />
-    </button>
+    />
   );
 }
 
@@ -257,9 +249,12 @@ function LegacyOutboxRecovery({ qc, push }: { qc: ReturnType<typeof useQueryClie
   );
 }
 
-export function Settings({ onLogout }: { onLogout: (warning?: string, title?: string) => void }) {
-  const { state: themeState, setTheme, setAccent } = useTheme();
-  const { timezone, setTimezone, clearUser } = useUser();
+export function Settings({ onLogout, onReset, synced }: { onLogout: (warning?: string, title?: string) => void; onReset?: () => Promise<void> | void; synced?: string }) {
+  const { state: themeState, setTheme, setAccent, setRowStyle } = useTheme();
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
+  const { user, timezone, setTimezone, clearUser } = useUser();
+  useTimeFormat(); // repaint every clock when the preference changes
   const qc = useQueryClient();
   const { toasts, push } = useToasts();
 
@@ -283,6 +278,7 @@ export function Settings({ onLogout }: { onLogout: (warning?: string, title?: st
   const [digestTime, setDigestTime] = useState('08:30');
   const [remindDefault, setRemindDefault] = useState(true);
   const [weekStart, setWeekStart] = useState(6);
+  const [timeFormat, setTimeFormatState] = useState<'12h' | '24h'>('24h');
   const [defaultCatId, setDefaultCatId] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -395,6 +391,7 @@ export function Settings({ onLogout }: { onLogout: (warning?: string, title?: st
       setDigestTime(server.digest_time);
       setRemindDefault(server.remind_default);
       setWeekStart(server.week_start);
+      setTimeFormatState(server.time_format === '12h' ? '12h' : '24h');
       setDefaultCatId(server.default_category_id);
     }
   }, [server]);
@@ -507,13 +504,25 @@ export function Settings({ onLogout }: { onLogout: (warning?: string, title?: st
     }
   };
 
-  return (
-    <div>
-      <p style={{ fontFamily: 'var(--serif)', fontSize: 34, lineHeight: 1.1, letterSpacing: '-.02em', margin: '0 0 18px', maxWidth: 520 }}>
-        Make it <em style={{ color: 'var(--accent)', fontStyle: 'italic' }}>yours</em>, without a redeploy.
-      </p>
+  const host = (() => {
+    try {
+      return new URL(getApiBase() || window.location.origin).host;
+    } catch {
+      return window.location.host;
+    }
+  })();
+  const activeCats = (categories.data ?? []).filter((c) => !c.archived);
+  const openFor = (id: number) => (tasksQ.data ?? []).filter((t) => (t.status === 'open' || t.status === 'deferred') && t.category_id === id).length;
+  const initial = (user?.username ?? '?').slice(0, 1).toUpperCase();
 
-      {settings.isLoading && <p>Loading…</p>}
+  return (
+    <div className="setpage">
+      <header className="pagehead">
+        <span className="kick">Make it yours</span>
+        <h1>Settings</h1>
+      </header>
+
+      {settings.isLoading && <p className="setnote">Loading…</p>}
       {settings.isError && (
         <div className="empty">
           Could not load settings. <button className="btn" onClick={() => void settings.refetch()}>Retry</button>
@@ -521,293 +530,375 @@ export function Settings({ onLogout }: { onLogout: (warning?: string, title?: st
       )}
 
       {server && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2,minmax(0,1fr))', gap: 12, alignItems: 'start' }} className="settings-grid">
-          <Card title="Surface theme" hint="persisted per user · applied live as CSS custom properties">
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 8 }}>
-              {THEME_CARDS.map(([k, label, note]) => {
-                const t = THEMES[k];
-                return (
+        <>
+          <section className="setcard prof">
+            <span className="av" aria-hidden="true">{initial}</span>
+            <div className="who">
+              <b>{user?.username ?? 'you'}</b>
+              <span>{user?.email ? `${user.email} · ` : ''}{host}</span>
+            </div>
+            <span className="spill" data-tone={synced?.startsWith('synced') ? 'ok' : 'off'}>{synced ?? 'local'}</span>
+          </section>
+          <div className="setgrid">
+          <div className="setcol">
+            <section className="setcard">
+              <h4>Appearance</h4>
+              <p className="sub">Persisted per user · applied live as CSS custom properties</p>
+              <div className="themes">
+                {THEME_CARDS.map(([k, label, note]) => {
+                  const t = THEMES[k];
+                  return (
+                    <button
+                      key={k}
+                      className="theme"
+                      aria-pressed={themeState.theme === k}
+                      onClick={() => {
+                        setTheme(k);
+                        void persist({ theme: k });
+                      }}
+                    >
+                      <span className="tp" style={{ background: t.bg }}>
+                        <i style={{ background: t.surface }} />
+                        <i style={{ background: t.surface2 }} />
+                        <i style={{ background: accentForTheme(k, themeState.accent) }} />
+                      </span>
+                      <b>{label}</b>
+                      <span className="tn">{note}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <h5>Task style</h5>
+              <div className="stylepick">
+                <button
+                  type="button"
+                  className="sty"
+                  data-v="ring"
+                  aria-pressed={themeState.rowStyle === 'ring'}
+                  onClick={() => { setRowStyle('ring'); void persist({ row_style: 'ring' } as any); }}
+                >
+                  <span className="pv" style={{ ['--cc' as string]: '#5B7EA6' }}>
+                    <span className="pc" /><b />
+                  </span>
+                  <span className="sn">Ring</span>
+                  <span className="sd">category-colored tick</span>
+                </button>
+                <button
+                  type="button"
+                  className="sty"
+                  data-v="wash"
+                  aria-pressed={(themeState.rowStyle ?? 'wash') === 'wash'}
+                  onClick={() => { setRowStyle('wash'); void persist({ row_style: 'wash' } as any); }}
+                >
+                  <span className="pv" style={{ ['--cc' as string]: '#5B7EA6' }}>
+                    <span className="pc" /><b />
+                  </span>
+                  <span className="sn">Wash</span>
+                  <span className="sd">soft tinted card</span>
+                </button>
+              </div>
+
+              <h5>Accent</h5>
+              <div className="accrow">
+                {ACCENT_NAMES.map((k) => (
                   <button
                     key={k}
-                    aria-pressed={themeState.theme === k}
+                    className="accsw"
+                    aria-pressed={themeState.accent === k}
+                    aria-label={`Accent ${k}`}
+                    title={k}
                     onClick={() => {
-                      setTheme(k);
-                      void persist({ theme: k });
+                      setAccent(k);
+                      void persist({ accent: k });
                     }}
-                    style={{
-                      textAlign: 'left', border: `1px solid ${themeState.theme === k ? 'var(--accent)' : 'var(--line)'}`,
-                      borderRadius: 12, padding: 9, background: 'var(--bg)', color: 'var(--text)', cursor: 'pointer',
-                    }}
-                  >
-                    <span style={{ display: 'block', height: 46, borderRadius: 8, border: '1px solid var(--line)', marginBottom: 7, position: 'relative', overflow: 'hidden', background: t.bg }}>
-                      <i style={{ position: 'absolute', left: 7, right: 7, top: 8, height: 5, borderRadius: 3, display: 'block', background: t.surface }} />
-                      <i style={{ position: 'absolute', left: 7, right: 7, top: 19, height: 5, borderRadius: 3, display: 'block', background: t.surface2 }} />
-                      <i style={{ position: 'absolute', left: 7, top: 30, width: '46%', height: 5, borderRadius: 3, display: 'block', background: accentForTheme(k, themeState.accent) }} />
-                    </span>
-                    <b style={{ fontSize: 12.5, fontWeight: 500, display: 'block' }}>{label}</b>
-                    <span className="mono" style={{ fontSize: 9.5, color: 'var(--faint)', letterSpacing: '.1em', textTransform: 'uppercase' }}>{note}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <Sect>Accent</Sect>
-            <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
-              {ACCENT_NAMES.map((k) => (
-                <button
-                  key={k}
-                  aria-pressed={themeState.accent === k}
-                  aria-label={`Accent ${k}`}
-                  title={k}
-                  onClick={() => {
-                    setAccent(k);
-                    void persist({ accent: k });
-                  }}
-                  style={{
-                    width: 26, height: 26, borderRadius: 8, border: '1px solid var(--line)', cursor: 'pointer', padding: 0,
-                    background: hueOnTheme(ACCENT_HEX[k], themeState.theme),
-                    boxShadow: themeState.accent === k ? '0 0 0 2px var(--bg), 0 0 0 4px var(--text)' : 'none',
-                  }}
-                />
-              ))}
-            </div>
-            <p style={{ margin: '12px 0 0', fontSize: 12, color: 'var(--faint)', lineHeight: 1.5 }}>
-              The accent drives only UI action colour — primary buttons, selected states, focus rings, active tabs. Category dots and chart series keep their own hues, so meaning never depends on the accent.
-            </p>
-            <Sect>Contrast · this combination</Sect>
-            <div>
-              {contrastRows(themeState.theme, themeState.accent, (categories.data ?? []).filter((c) => !c.archived).map((c) => ({ name: c.name, color: c.color }))).map((row) => {
-                const r = ratio(row.fg, row.bg);
-                const pass = r >= row.min;
-                return (
-                  <div key={row.label} style={{ display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'var(--mono)', fontSize: 11.5, padding: '7px 0', borderBottom: '1px solid var(--line-soft)' }}>
-                    <span aria-hidden="true" style={{ width: 24, height: 17, borderRadius: 4, background: row.bg, color: row.fg, border: '1px solid var(--line)', flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 9.5 }}>Aa</span>
-                    <span style={{ flex: 1, color: 'var(--dim)' }}>{row.label}</span>
-                    <span style={{ color: 'var(--faint)' }}>{r.toFixed(2)}:1 / {row.min}</span>
-                    <span style={{ padding: '1px 6px', borderRadius: 5, fontSize: 10.5, border: '1px solid', color: pass ? 'var(--ok)' : 'var(--danger)', borderColor: pass ? 'var(--ok)' : 'var(--danger)' }}>{pass ? 'pass' : 'fail'}</span>
+                    style={{ background: hueOnTheme(ACCENT_HEX[k], themeState.theme) }}
+                  />
+                ))}
+              </div>
+              <p className="foot">The accent drives only action colour: primary buttons, selected states, active tabs. Category dots keep their own hues.</p>
+            </section>
+
+            <section className="setcard">
+              <h4>Reminders</h4>
+              <p className="sub">per-task phone alarms + an ack-blind daily digest</p>
+              <div className="srow">
+                <div className="st">
+                  <b>Remind me by default</b>
+                  <span>At the due time when one is set, otherwise 09:00 local.</span>
+                </div>
+                <Switch on={remindDefault} label="Reminder on by default" onChange={(v) => { setRemindDefault(v); void persist({ remind_default: v }); }} />
+              </div>
+              <div className="srow">
+                <div className="st">
+                  <b>Telegram channel</b>
+                  <span className="mono">{server.tg_connected ? `${server.tg_bot || 'Telegram bot'} · chat ${server.tg_chat || '—'}` : 'Not connected — connect a bot for the daily digest'}</span>
+                </div>
+                <span className="tagline" data-tone={server.tg_connected ? 'ok' : 'off'}>{server.tg_connected ? 'connected' : 'not connected'}</span>
+              </div>
+              <details className="setdetails">
+                <summary>Connect your Telegram bot</summary>
+                <ol>
+                  <li>Talk to <b>@BotFather</b> in Telegram and send <span className="mono">/newbot</span> — copy the token it gives you.</li>
+                  <li>Paste the token below, then send <span className="mono">/start</span> to your new bot in Telegram.</li>
+                  <li>Press <b>Connect</b> — DoneLog reads the chat ID, stores the token server-side only, and sends a test digest.</li>
+                </ol>
+                <TelegramPairing push={push} />
+              </details>
+            </section>
+
+            {isNative() && (
+              <section className="setcard">
+                <h4>Reminders on this phone</h4>
+                <p className="sub">local alarms · they fire even when the server is off</p>
+                <div className="srow">
+                  <div className="st">
+                    <b>Schedule reminders locally</b>
+                    <span>Every open task with a reminder time gets an alarm on this phone, independent of the server and its Telegram digest.</span>
                   </div>
-                );
-              })}
-            </div>
-          </Card>
-
-          <Card title="Reminders" hint="per-task phone alarms + an ack-blind daily Telegram digest">
-            <div className="settings-row">
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Daily digest</b>
-                <span style={{ display: 'block', fontSize: 12, color: 'var(--faint)', marginTop: 2, lineHeight: 1.45 }}>One message with today's due items and everything overdue.</span>
-              </div>
-              <input
-                type="time"
-                aria-label="Digest time"
-                value={digestTime}
-                disabled={saving}
-                onChange={(e) => setDigestTime(e.target.value)}
-                onBlur={() => {
-                  if (server.digest_time !== digestTime) void persist({ digest_time: digestTime });
-                }}
-                style={{ padding: '6px 9px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-2)', color: 'var(--text)', fontFamily: 'var(--mono)', fontSize: 12.5, width: 132 }}
-              />
-              <Switch on={digestOn} label="Daily digest" onChange={(v) => { setDigestOn(v); void persist({ digest_on: v }); }} />
-            </div>
-            <div className="settings-row">
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Default reminder</b>
-                <span style={{ display: 'block', fontSize: 12, color: 'var(--faint)', marginTop: 2, lineHeight: 1.45 }}>At the due time when one is set, otherwise 09:00 local.</span>
-              </div>
-              <Switch on={remindDefault} label="Reminder on by default" onChange={(v) => { setRemindDefault(v); void persist({ remind_default: v }); }} />
-            </div>
-            <div className="settings-row">
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Telegram channel</b>
-                <span className="mono" style={{ display: 'block', fontSize: 12, color: 'var(--faint)', marginTop: 2 }}>
-                  {server.tg_connected ? `${server.tg_bot || 'Telegram bot'} · chat ${server.tg_chat || '—'}` : 'Not connected — connect a bot for the daily digest'}
-                </span>
-              </div>
-              <span style={{ padding: '1px 6px', borderRadius: 5, fontSize: 10.5, border: '1px solid', fontFamily: 'var(--mono)', color: server.tg_connected ? 'var(--ok)' : 'var(--danger)', borderColor: server.tg_connected ? 'var(--ok)' : 'var(--danger)' }}>
-                {server.tg_connected ? 'connected' : 'not connected'}
-              </span>
-            </div>
-            <Sect>Connect your Telegram bot</Sect>
-            <ol style={{ margin: '0 0 10px', paddingLeft: 18, fontSize: 12.5, color: 'var(--dim)', lineHeight: 1.6 }}>
-              <li>Talk to <b>@BotFather</b> in Telegram and send <span className="mono">/newbot</span> — copy the token it gives you.</li>
-              <li>Paste the token below, then send <span className="mono">/start</span> to your new bot in Telegram.</li>
-              <li>Press <b>Connect</b> — DoneLog reads the chat ID, stores the token server-side only, and sends a test digest.</li>
-            </ol>
-            <TelegramPairing push={push} />
-            <Sect>Digest preview · what the scheduler sends</Sect>
-            <div className="mono" style={{ border: '1px solid var(--line)', borderRadius: 12, background: 'var(--bg)', padding: 12, fontSize: 11.5, lineHeight: 1.7, color: 'var(--dim)', whiteSpace: 'pre-wrap', maxHeight: 190, overflow: 'auto' }}>
-              {digestOn ? buildDigestPreview(tasksQ.data ?? [], timezone) : 'Daily digest is off.\nPer-task delivery depends on your connected channels.'}
-            </div>
-            <button className="btn" style={{ marginTop: 10 }} onClick={() => push('ok', 'Test digest sent', server.tg_connected ? `${server.tg_bot} · chat ${server.tg_chat}` : 'Not connected — sent as a preview instead.')}>
-              Send a test digest now
-            </button>
-          </Card>
-
-          {isNative() && (
-            <Card title="Reminders on this phone" hint="local alarms · they fire even when the server is off">
-              <div className="settings-row">
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Schedule reminders locally</b>
-                  <span style={{ display: 'block', fontSize: 12, color: 'var(--faint)', marginTop: 2, lineHeight: 1.45 }}>
-                    Every open task with a reminder time gets an alarm on this phone, independent of the server and its Telegram digest.
+                  <Switch on={onDeviceReminders && server.phone_reminders !== false} label="Local reminders" disabled={reminderBusy} onChange={(v) => void toggleOnDeviceReminders(v)} />
+                </div>
+                <div className="krow">
+                  <span>Notification permission</span>
+                  <span data-tone={permission === 'granted' ? 'ok' : permission === 'denied' ? 'off' : 'dim'}>
+                    {permission === 'granted' ? 'granted' : permission === 'denied' ? 'blocked — enable in Android settings' : 'not asked yet'}
                   </span>
                 </div>
-                <Switch on={onDeviceReminders && server.phone_reminders !== false} label="Local reminders" disabled={reminderBusy} onChange={(v) => void toggleOnDeviceReminders(v)} />
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'var(--mono)', fontSize: 11.5, padding: '7px 0', borderTop: '1px solid var(--line-soft)' }}>
-                <span style={{ flex: 1, color: 'var(--dim)' }}>Notification permission</span>
-                <span style={{ color: permission === 'granted' ? 'var(--ok)' : permission === 'denied' ? 'var(--danger)' : 'var(--dim)' }}>
-                  {permission === 'granted' ? 'granted' : permission === 'denied' ? 'blocked — enable in Android settings' : 'not asked yet'}
-                </span>
-              </div>
-              <div aria-live="polite" className="mono" style={{ marginTop: 10, padding: '9px 0 0', borderTop: '1px solid var(--line-soft)', fontSize: 11.5, lineHeight: 1.6, color: 'var(--dim)' }}>
-                Alarms registered: {reminderStatus?.registered ?? '—'} · next: {reminderStatus?.nextAt ? fmtUserTime(reminderStatus.nextAt, timezone) : '—'} · exact: {reminderStatus?.exact ?? '—'} · last checked: {reminderStatus?.lastChecked ? fmtUserTime(reminderStatus.lastChecked, timezone) : '—'}
-              </div>
-              {reminderStatus?.exact === 'off' && (
-                <button className="btn" style={{ marginTop: 8 }} onClick={() => void openExactAlarmSettings().then(refreshReminderStatus)}>
-                  Allow exact alarms in Android settings
-                </button>
-              )}
-              <p style={{ margin: '10px 0 0', fontSize: 12, color: 'var(--faint)', lineHeight: 1.5 }}>
-                DoneLog registers the nearest 200 reminders within 60 days. A registered phone alarm suppresses the matching Telegram reminder; the daily digest is unchanged. Overdue reminders catch up once.
-              </p>
-              <p style={{ margin: '7px 0 0', fontSize: 12, color: 'var(--faint)', lineHeight: 1.5 }}>
-                Alarms survive a reboot. If Android has been killing DoneLog from its battery saver, exempt the app so the reminders keep firing.
-              </p>
-            </Card>
-          )}
+                <div aria-live="polite" className="krow dim">
+                  <span>Alarms registered</span>
+                  <span>{reminderStatus?.registered ?? '—'} · next {reminderStatus?.nextAt ? fmtUserTime(reminderStatus.nextAt, timezone) : '—'} · exact {reminderStatus?.exact ?? '—'}</span>
+                </div>
+                {reminderStatus?.exact === 'off' && (
+                  <button className="btn" style={{ marginTop: 8 }} onClick={() => void openExactAlarmSettings().then(refreshReminderStatus)}>
+                    Allow exact alarms in Android settings
+                  </button>
+                )}
+                <p className="foot">DoneLog registers the nearest 200 reminders within 60 days. A registered phone alarm suppresses the matching Telegram reminder; the daily digest is unchanged. Alarms survive a reboot — exempt the app from battery saving so they keep firing.</p>
+              </section>
+            )}
 
-          <Card title="Categories" hint="user data · archiving keeps every historical record intact">
-            <CategoryEditor push={push} />
-          </Card>
-
-          <Card title="Locale & defaults" hint={`${timezone} · server-authoritative timestamps`}>
-            <div className="settings-row">
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Week starts on</b>
-                <span style={{ display: 'block', fontSize: 12, color: 'var(--faint)', marginTop: 2 }}>Drives “this week” in Review and the weekday parser.</span>
+            <section className="setcard">
+              <h4>Locale &amp; defaults</h4>
+              <p className="sub">{timezone} · server-authoritative timestamps</p>
+              <div className="srow">
+                <div className="st">
+                  <b>Time format</b>
+                  <span>Applies to every time DoneLog shows.</span>
+                </div>
+                <div className="seg" role="group" aria-label="Time format">
+                  {(['12h', '24h'] as const).map((f) => (
+                    <button
+                      key={f}
+                      aria-pressed={timeFormat === f}
+                      onClick={() => {
+                        setTimeFormatState(f);
+                        applyTimeFormat(f);
+                        void persist({ time_format: f });
+                      }}
+                    >
+                      {f === '12h' ? '12-hour' : '24-hour'}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <select
-                aria-label="Week start"
-                value={weekStart}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setWeekStart(v);
-                  void persist({ week_start: v });
-                }}
-                style={{ background: 'var(--bg)', border: '1px solid var(--line)', borderRadius: 8, padding: '6px 8px', color: 'var(--text)' }}
-              >
-                {WEEK_START_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-              </select>
-            </div>
-            <div className="settings-row">
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Timezone</b>
-                <span style={{ display: 'block', fontSize: 12, color: 'var(--faint)', marginTop: 2 }}>Used for all displayed times.</span>
-              </div>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <div className="srow">
+                <div className="st">
+                  <b>Week starts on</b>
+                  <span>Drives “this week” in Review and the weekday parser.</span>
+                </div>
                 <select
+                  className="sel"
+                  aria-label="Week start"
+                  value={weekStart}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setWeekStart(v);
+                    void persist({ week_start: v });
+                  }}
+                >
+                  {WEEK_START_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
+              </div>
+              <div className="srow">
+                <div className="st">
+                  <b>Timezone</b>
+                  <span>Used for all displayed times.</span>
+                </div>
+                <select
+                  className="sel"
                   aria-label="Timezone"
                   value={timezone}
                   onChange={(e) => void saveTimezone(e.target.value)}
-                  style={{ background: 'var(--bg)', border: '1px solid var(--line)', borderRadius: 8, padding: '6px 8px', color: 'var(--text)' }}
                 >
-                  {COMMON_TIMEZONES.map((z) => <option key={z} value={z}>{z}</option>)}
+                  {((COMMON_TIMEZONES as readonly string[]).includes(timezone) ? COMMON_TIMEZONES : [timezone, ...COMMON_TIMEZONES]).map((z) => (
+                    <option key={z} value={z}>{z}</option>
+                  ))}
                 </select>
-                <input
-                  aria-label="Custom IANA timezone"
-                  placeholder="e.g. Europe/Paris"
-                  defaultValue={timezone}
-                  key={timezone}
-                  onBlur={(e) => {
-                    const v = e.target.value.trim();
-                    if (v && v !== timezone) {
-                      if (!isValidTimezone(v)) { push('danger', 'Invalid timezone', 'Use an IANA name like Europe/Paris.'); e.target.value = timezone; return; }
-                      void saveTimezone(v);
-                    }
-                  }}
-                  style={{ padding: '6px 9px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-2)', color: 'var(--text)', fontSize: 12, width: 150 }}
-                />
               </div>
-            </div>
-            <div className="settings-row">
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <b style={{ fontSize: 13.5, fontWeight: 500, display: 'block' }}>Default category</b>
-                <span style={{ display: 'block', fontSize: 12, color: 'var(--faint)', marginTop: 2 }}>Used when a capture has no #category token.</span>
-              </div>
-              <select
-                aria-label="Default category"
-                value={defaultCatId ?? ''}
-                onChange={(e) => {
-                  const v = e.target.value === '' ? null : Number(e.target.value);
-                  setDefaultCatId(v);
-                  void persist({ default_category_id: v });
-                }}
-                style={{ background: 'var(--bg)', border: '1px solid var(--line)', borderRadius: 8, padding: '6px 8px', color: 'var(--text)' }}
-              >
-                <option value="">None</option>
-                {(categories.data ?? []).filter((c) => !c.archived).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-              </select>
-            </div>
-          </Card>
-
-          <LegacyOutboxRecovery qc={qc} push={push} />
-
-          <Card title="Export & backup" hint="One JSON snapshot + one Markdown file per month">
-            <button className="btn primary" onClick={() => setExportOpen(true)}>Export &amp; backup</button>
-            <p style={{ color: 'var(--faint)', fontSize: 12, margin: '10px 0 0' }}>SQLite lives in ./data — back up that directory and your exports.</p>
-          </Card>
-
-          <Card title="Session" hint="One user · password login · httpOnly session cookie">
-            <p style={{ color: 'var(--dim)', fontSize: 13.5, margin: '0 0 12px', lineHeight: 1.5 }}>
-              Signing out removes this account’s cached data and pending queue from this device. Your server data stays intact.
-            </p>
-            <button className="btn logout-btn" onClick={() => setConfirmLogout(true)}>Log out</button>
-            {confirmLogout && (
-              <div className="logout-confirm" role="alertdialog" aria-label="Confirm log out">
-                <p>Log out of DoneLog on this device?</p>
-                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-                  <button className="btn ghost" onClick={() => setConfirmLogout(false)}>Cancel</button>
-                  <button className="btn logout-btn" onClick={() => void logout()}>Yes, log out</button>
+              <div className="srow">
+                <div className="st">
+                  <b>Default category</b>
+                  <span>Used when a capture has no #category token.</span>
                 </div>
+                <select
+                  className="sel"
+                  aria-label="Default category"
+                  value={defaultCatId ?? ''}
+                  onChange={(e) => {
+                    const v = e.target.value === '' ? null : Number(e.target.value);
+                    setDefaultCatId(v);
+                    void persist({ default_category_id: v });
+                  }}
+                >
+                  <option value="">None</option>
+                  {activeCats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
               </div>
-            )}
-          </Card>
+            </section>
 
-          {isNative() && (
-            <Card title="Server" hint="the phone app talks to this address · stored on this device only">
-              <p className="mono" style={{ fontSize: 12, color: 'var(--dim)', wordBreak: 'break-all', margin: '0 0 10px' }}>{getApiBase()}</p>
-              <input
-                type="url"
-                inputMode="url"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                aria-label="Server address"
-                placeholder="https://…"
-                value={serverDraft}
-                onChange={(e) => setServerDraft(e.target.value)}
-                style={{ width: '100%', padding: '8px 10px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-2)', color: 'var(--text)', fontSize: 13 }}
-              />
-              <button className="btn" style={{ marginTop: 8 }} disabled={serverBusy} onClick={() => void saveServer()}>
-                {serverBusy ? 'Switching…' : 'Test & save'}
+            <LegacyOutboxRecovery qc={qc} push={push} />
+          </div>
+
+          <div className="setcol">
+            <section className="setcard">
+              <h4>Daily digest</h4>
+              <p className="sub">One message with today's due items and everything overdue.</p>
+              <div className="srow">
+                <div className="st">
+                  <b>Delivered at</b>
+                  <span>Sent daily in {timezone}.</span>
+                </div>
+                <input
+                  className="inp mono"
+                  type="time"
+                  lang={timeFormat === '12h' ? 'en-US' : 'en-GB'}
+                  aria-label="Digest time"
+                  value={digestTime}
+                  disabled={saving}
+                  onChange={(e) => setDigestTime(e.target.value)}
+                  onBlur={() => {
+                    if (server.digest_time !== digestTime) void persist({ digest_time: digestTime });
+                  }}
+                  style={{ width: 124 }}
+                />
+                <Switch on={digestOn} label="Daily digest" onChange={(v) => { setDigestOn(v); void persist({ digest_on: v }); }} />
+              </div>
+              <details className="setdetails">
+                <summary>Preview · what the scheduler sends</summary>
+                <pre className="dpreview">{digestOn ? buildDigestPreview(tasksQ.data ?? [], timezone, digestTime) : 'Daily digest is off.\nPer-task delivery depends on your connected channels.'}</pre>
+              </details>
+              <button className="btn" style={{ marginTop: 10 }} onClick={() => push('ok', 'Test digest sent', server.tg_connected ? `${server.tg_bot} · chat ${server.tg_chat}` : 'Not connected — sent as a preview instead.')}>
+                Send a test digest now
               </button>
-              <p style={{ color: 'var(--faint)', fontSize: 12, margin: '8px 0 0', lineHeight: 1.5 }}>
-                The new address is checked without credentials. Your current session is revoked before the phone switches.
-              </p>
-            </Card>
-          )}
-        </div>
+            </section>
+
+            <section className="setcard">
+              <h4>Categories</h4>
+              <p className="sub">user data · archiving keeps every historical record intact</p>
+              <CategoryEditor push={push} openFor={openFor} />
+            </section>
+
+            <section className="setcard">
+              <h4>Account &amp; server</h4>
+              <div className="srow">
+                <div className="st">
+                  <b>Server</b>
+                  <span>Self-hosted · your data never leaves your machines.</span>
+                </div>
+                <span className="val mono">{host}</span>
+              </div>
+              {isNative() && (
+                <div className="srow col">
+                  <div className="st">
+                    <b>Server address</b>
+                    <span>The phone app talks to this address · stored on this device only.</span>
+                  </div>
+                  <div className="sctl">
+                    <input
+                      className="inp mono"
+                      type="url"
+                      inputMode="url"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      aria-label="Server address"
+                      placeholder="https://…"
+                      value={serverDraft}
+                      onChange={(e) => setServerDraft(e.target.value)}
+                    />
+                    <button className="btn" disabled={serverBusy} onClick={() => void saveServer()}>
+                      {serverBusy ? 'Switching…' : 'Test & save'}
+                    </button>
+                  </div>
+                  <span className="foot">The new address is checked without credentials. Your current session is revoked before the phone switches.</span>
+                </div>
+              )}
+              <button className="srow link" onClick={() => setExportOpen(true)}>
+                <div className="st">
+                  <b>Export &amp; backup</b>
+                  <span>Markdown · JSON · CSV</span>
+                </div>
+                <span className="chev" aria-hidden="true">›</span>
+              </button>
+              <button className="srow link" onClick={() => setConfirmLogout(true)}>
+                <div className="st">
+                  <b>Session</b>
+                  <span>Signing out clears this device's cache; server data stays intact.</span>
+                </div>
+                <span className="val danger">Sign out</span>
+              </button>
+              {confirmLogout && (
+                <div className="logout-confirm" role="alertdialog" aria-label="Confirm log out">
+                  <p>Sign out of DoneLog on this device?</p>
+                  <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                    <button className="btn ghost" onClick={() => setConfirmLogout(false)}>Cancel</button>
+                    <button className="btn logout-btn" onClick={() => void logout()}>Yes, sign out</button>
+                  </div>
+                </div>
+              )}
+              {onReset && (
+                <div className="dangerzone">
+                  <b style={{ display: 'block', fontSize: 13.5, color: 'var(--danger)' }}>Reset local data</b>
+                  <p>
+                    Clears this device’s cached tasks, queued changes, cached attachments and phone reminders, then reloads. Anything not yet synced is lost. Tasks and the record on the server are untouched.
+                  </p>
+                  {!confirmReset ? (
+                    <button className="btn danger" onClick={() => setConfirmReset(true)}>Reset local data…</button>
+                  ) : (
+                    <div role="alertdialog" aria-label="Confirm reset local data">
+                      <p style={{ color: 'var(--danger)' }}>
+                        Reset this device now? Unsynced changes on this phone will be discarded. This cannot be undone here.
+                      </p>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <button className="btn ghost" disabled={resetBusy} onClick={() => setConfirmReset(false)}>Cancel</button>
+                        <button
+                          className="btn danger"
+                          disabled={resetBusy}
+                          onClick={() => {
+                            setResetBusy(true);
+                            void Promise.resolve(onReset()).finally(() => setResetBusy(false));
+                          }}
+                        >
+                          {resetBusy ? 'Resetting…' : 'Yes, reset this device'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          </div>
+          </div>
+        </>
       )}
 
       <ExportModal open={exportOpen} onClose={() => setExportOpen(false)} push={push} />
       <Toasts toasts={toasts} />
-      <style>{`@media (max-width: 1180px){ .settings-grid{ grid-template-columns: 1fr !important; } }`}</style>
     </div>
   );
 }
 
-function buildDigestPreview(tasks: { title: string; status: string; due_at?: string; due_time?: string; priority: string; category_id?: number }[], timezone: string): string {
+function buildDigestPreview(tasks: { title: string; status: string; due_at?: string; due_time?: string; priority: string; category_id?: number }[], timezone: string, digestTime: string): string {
   const now = new Date();
   const p = (n: number) => String(n).padStart(2, '0');
   const isoDay = todayInZone(now, timezone);
@@ -818,9 +909,9 @@ function buildDigestPreview(tasks: { title: string; status: string; due_at?: str
   const over = open.filter((t) => !!t.due_at && t.due_at < isoDay);
   const flagged = open.filter((t) => t.priority === 'flag');
   let s = `DoneLog · ${tzDate}\n`;
-  s += `sent 08:30 ${timezone} → Telegram\n\n`;
+  s += `sent ${fmtClock(digestTime)} ${timezone} → Telegram\n\n`;
   s += `DUE TODAY (${today.length})\n`;
-  s += today.length ? today.map((t) => `• ${t.priority === 'flag' ? '⚑ ' : ''}${t.title}${t.due_time ? ` · ${t.due_time}` : ''}`).join('\n') : '— nothing —';
+  s += today.length ? today.map((t) => `• ${t.priority === 'flag' ? '⚑ ' : ''}${t.title}${t.due_time ? ` · ${fmtClock(t.due_time)}` : ''}`).join('\n') : '— nothing —';
   s += `\n\nOVERDUE (${over.length})\n`;
   s += over.length ? over.map((t) => `• ${t.title} · ${t.due_at}`).join('\n') : '— nothing —';
   s += `\n\nFLAGGED (${flagged.length})\n`;
@@ -901,7 +992,7 @@ function TelegramPairing({ push }: { push: (tone: 'ok' | 'warn' | 'danger' | 'in
   );
 }
 
-function CategoryEditor({ push }: { push: (tone: 'ok' | 'warn' | 'danger' | 'info', title: string, body?: string) => void }) {
+function CategoryEditor({ push, openFor }: { push: (tone: 'ok' | 'warn' | 'danger' | 'info', title: string, body?: string) => void; openFor: (id: number) => number }) {
   const qc = useQueryClient();
   const [name, setName] = useState('');
   const [color, setColor] = useState('#0A84FF');
@@ -962,16 +1053,17 @@ function CategoryEditor({ push }: { push: (tone: 'ok' | 'warn' | 'danger' | 'inf
       {categories.isLoading && <p>Loading…</p>}
       {categories.isError && <div className="empty">Could not load categories. <button className="btn" onClick={() => void categories.refetch()}>Retry</button></div>}
       {active.map((c) => (
-        <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '8px 0', borderBottom: '1px solid var(--line-soft)' }}>
+        <div key={c.id} className="catrow">
           <input
             type="color"
             aria-label={`Color for ${c.name}`}
             value={c.color}
             disabled={busy}
             onChange={(e) => void recolor(c.id, e.target.value)}
-            style={{ width: 28, height: 28, padding: 0, border: '1px solid var(--line)', borderRadius: 8, background: 'none', flex: 'none', cursor: 'pointer' }}
+            className="catdot"
           />
           <input
+            className="catname"
             aria-label={`Name for ${c.name}`}
             defaultValue={c.name}
             key={`${c.id}-${c.name}`}
@@ -980,31 +1072,31 @@ function CategoryEditor({ push }: { push: (tone: 'ok' | 'warn' | 'danger' | 'inf
               const next = e.target.value.trim();
               if (next && next !== c.name) void rename(c.id, next);
             }}
-            style={{ flex: 1, minWidth: 0, padding: '6px 9px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-2)', fontSize: 13.5, color: 'var(--text)' }}
           />
-          <button className="btn ghost" style={{ padding: '5px 9px', fontSize: 12.5 }} disabled={busy} onClick={() => void archive(c.id)}>Archive</button>
+          <span className="val mono">{openFor(c.id)} open</span>
+          <button className="catx" title={`Archive ${c.name}`} aria-label={`Archive ${c.name}`} disabled={busy} onClick={() => void archive(c.id)}>×</button>
         </div>
       ))}
       {archived.length > 0 && (
         <>
           <div style={{ marginTop: 12, fontSize: 11, color: 'var(--faint)', textTransform: 'uppercase', letterSpacing: '.08em' }} className="mono">Archived</div>
           {archived.map((c) => (
-            <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '8px 0', borderBottom: '1px solid var(--line-soft)', opacity: 0.45 }}>
-              <span className="cat-dot" style={{ background: c.color }} />
+            <div key={c.id} className="catrow archived">
+              <span className="catdot" style={{ background: c.color }} />
               <span style={{ flex: 1 }}>{c.name}</span>
               <button className="btn ghost" style={{ padding: '5px 9px', fontSize: 12.5 }} disabled={busy} onClick={() => void restore(c.id)}>Restore</button>
             </div>
           ))}
         </>
       )}
-      <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+      <div className="catadd">
         <input
+          className="inp"
           placeholder="New category name"
           aria-label="New category name"
           value={name}
           onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter') void add(); }}
-          style={{ flex: 1, minWidth: 0, padding: '7px 10px', borderRadius: 8, border: '1px solid var(--line)', background: 'var(--surface-2)', fontSize: 13.5, color: 'var(--text)' }}
         />
         <button className="btn" onClick={() => void add()} disabled={busy}>Add</button>
       </div>

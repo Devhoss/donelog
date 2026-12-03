@@ -3,9 +3,11 @@ import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { captureOfflineIdentity, enqueueOfflineOp, isCurrentOfflineIdentity } from '../lib/offline';
 import { newClientOpId, parseCapture } from '../lib/parse';
-import type { Category, CreateTaskInput, Task } from '../lib/types';
+import type { Category, CreateTaskInput, Recurrence, Task } from '../lib/types';
 import { useUser } from '../lib/user';
-import { utcToWallTime } from '../lib/timezone';
+import { fmtClock } from '../lib/timefmt';
+import { addDaysInZone, todayInZone, utcToWallTime } from '../lib/timezone';
+import { IconBell, IconFlag, IconPlus } from './icons';
 
 export type CaptureOutcome =
   | { kind: 'saved' }
@@ -48,27 +50,63 @@ export async function createCapturedTask(
 
 const KIND_CLASS: Record<string, string> = {
   date: 'k-date',
-  category: 'k-category',
-  recurrence: 'k-recurrence',
-  flag: 'k-flag',
-  remind: 'k-remind',
+  category: 'k-cat',
+  recurrence: 'k-rec',
+  flag: 'k-bang',
+  remind: 'k-rem',
 };
+
+// Rotating hints: the bar teaches the grammar without a help screen.
+function dayPhrase(iso: string, today: string): string {
+  if (iso === today) return 'today';
+  if (iso === addDaysInZone(today, 1)) return 'tomorrow';
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (!m) return iso;
+  const month = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(m[2]) - 1];
+  return `${Number(m[3])} ${month}`;
+}
+
+const PLACEHOLDERS = [
+  'Log something done…',
+  'Call mum Friday remind',
+  'Pay car insurance #Money',
+  'Renew passport photos #Home',
+  'Read 20 pages #Learning',
+  'Dentist #Health ! 15:00',
+];
+
+const CADENCE_ORDER: Recurrence[] = ['daily', 'weekly', 'monthly', 'yearly'];
+
+function nextCadence(r: Recurrence): Recurrence {
+  const i = CADENCE_ORDER.indexOf(r);
+  return CADENCE_ORDER[(i + 1) % CADENCE_ORDER.length];
+}
 
 function currentTimeInZone(timezone: string): string {
   return utcToWallTime(new Date(), timezone)?.slice(11, 16) ?? '00:00';
 }
 
-export function Capture({ categories, initialText = '' }: { categories: Category[]; initialText?: string }) {
+export function Capture({
+  categories,
+  initialText = '',
+  onSaved,
+}: {
+  categories: Category[];
+  initialText?: string;
+  onSaved?: (info: { recurrence: Recurrence; implied: boolean }) => void;
+}) {
   const { timezone } = useUser();
   const [text, setText] = useState(initialText);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [phIndex, setPhIndex] = useState(0);
   const [flagOn, setFlagOn] = useState(false);
   const [bellOn, setBellOn] = useState(false);
+  const [recurOn, setRecurOn] = useState<Recurrence | null>(null);
   const [timeOn, setTimeOn] = useState(() => parseCapture(initialText, categories, undefined, timezone).due_time || currentTimeInZone(timezone));
   const timeEdited = useRef(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
-  const bdRef = useRef<HTMLDivElement>(null);
   const qc = useQueryClient();
 
   const parsed = useMemo(() => parseCapture(text, categories, undefined, timezone), [text, categories, timezone]);
@@ -80,6 +118,23 @@ export function Capture({ categories, initialText = '' }: { categories: Category
     }
   }, [parsed.due_time]);
 
+  // Rotate the hint only while the bar is idle, so it never moves under a draft.
+  useEffect(() => {
+    if (text || focused) return;
+    const id = window.setInterval(() => setPhIndex((i) => (i + 1) % PLACEHOLDERS.length), 4200);
+    return () => window.clearInterval(id);
+  }, [text, focused]);
+
+  const reset = () => {
+    setText('');
+    if (taRef.current) taRef.current.style.height = 'auto';
+    setFlagOn(false);
+    setBellOn(false);
+    setRecurOn(null);
+    setTimeOn(currentTimeInZone(timezone));
+    timeEdited.current = false;
+  };
+
   const submit = async () => {
     const title = parsed.title;
     if (!title || busy) return;
@@ -90,162 +145,170 @@ export function Capture({ categories, initialText = '' }: { categories: Category
       dueTime: timeOn || undefined,
       reminderEnabled: parsed.reminder_enabled || bellOn,
       reminderTime: timeEdited.current ? timeOn : undefined,
+      recurrence: recurOn ?? undefined,
     });
     if (flagOn && input.priority !== 'flag') input.priority = 'flag';
     try {
       const outcome = await createCapturedTask(input, clientOpId, qc);
       if (outcome.kind === 'stale') return;
       if (outcome.kind === 'saved') {
-        setText('');
-        if (taRef.current) taRef.current.style.height = 'auto';
-        setFlagOn(false);
-        setBellOn(false);
-        setTimeOn(currentTimeInZone(timezone));
-        timeEdited.current = false;
+        if (effRec !== 'none') onSaved?.({ recurrence: effRec, implied: recUnpicked });
+        reset();
       } else if (outcome.kind === 'offline') {
-        setText('');
-        if (taRef.current) taRef.current.style.height = 'auto';
-        setFlagOn(false);
-        setBellOn(false);
-        setTimeOn(currentTimeInZone(timezone));
-        timeEdited.current = false;
+        reset();
         setError('Offline — queued, will sync.');
       } else {
         const err = outcome.error as { status?: number; body?: string } | null;
-        if (err?.status === 401) {
-          setError('Session expired — log in again.');
-        } else if (err?.status === 400) {
-          setError(err?.body || 'Could not create that task.');
-        } else {
-          setError('Could not save that task on this device.');
-        }
+        if (err?.status === 401) setError('Session expired — log in again.');
+        else if (err?.status === 400) setError(err?.body || 'Could not create that task.');
+        else setError('Could not save that task on this device.');
       }
     } finally {
       setBusy(false);
     }
   };
 
-  const backdrop = useMemo(() => {
-    let last = 0;
-    const out: any[] = [];
-    for (const t of parsed.tokens) {
-      if (t.start > last) out.push(<span key={`t${last}`}>{text.slice(last, t.start)}</span>);
-      const catColor = t.kind === 'category' && t.value ? categories.find((c) => c.name.toLowerCase() === t.value!.toLowerCase())?.color : undefined;
-      out.push(<mark key={`m${t.start}`} className={KIND_CLASS[t.kind] ?? ''} style={catColor ? { color: catColor } : undefined}>{text.slice(t.start, t.end)}</mark>);
-      last = t.end;
-    }
-    if (last < text.length) out.push(<span key="end">{text.slice(last)}</span>);
-    if (out.length === 0) out.push(<span key="empty">{'\u00a0'}</span>);
-    return out;
-  }, [text, parsed.tokens, categories]);
-
+  const effRec: Recurrence = recurOn ?? parsed.recurrence;
+  const recUnpicked = parsed.recurrence_implied && recurOn === null;
   const effDueTime = timeOn;
   const effFlag = parsed.priority === 'flag' || flagOn;
   const effRemind = parsed.reminder_enabled || bellOn;
   const catName = parsed.category_name;
   const parsedCat = catName ? categories.find((c) => c.name.toLowerCase() === catName.toLowerCase()) : undefined;
-  const flagIcon = (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M5 21V4h13l-2.5 4L18 12H5" /></svg>);
-  const bellIcon = (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true"><path d="M6 9a6 6 0 1 1 12 0c0 4 1.5 5.5 1.5 5.5h-15S6 13 6 9" /><path d="M10 18a2 2 0 0 0 4 0" /></svg>);
-  const clockIcon = (<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></svg>);
+  const today = todayInZone(new Date(), timezone);
 
   return (
     <div className="capture">
-      <div className="cap-row">
-        <div className="plus" aria-hidden="true">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>
-        </div>
-        <div className="cap-field">
-          <div
-            className="cap-hl"
-            ref={bdRef}
-            aria-hidden="true"
-          >
-            {backdrop}
-          </div>
-          <textarea
-            ref={taRef}
-            id="capture-input"
-            className="cap-ta"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onInput={(e) => {
-              const el = e.target as HTMLTextAreaElement;
-              el.style.height = 'auto';
-              el.style.height = Math.min(el.scrollHeight, 84) + 'px';
-            }}
-            onScroll={(e) => {
-              if (bdRef.current) bdRef.current.scrollTop = (e.target as HTMLTextAreaElement).scrollTop;
-            }}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void submit();
-              }
-            }}
-            placeholder="Dentist #Health Nov 10 15:00 ! remind"
-            aria-label="Quick add"
-            autoComplete="off"
-            spellCheck={false}
-            rows={1}
-          />
-        </div>
-        <button className="btn primary" onClick={() => void submit()} disabled={busy || !parsed.title}>
-          Log it
-        </button>
-      </div>
-      <div className="cap-toggles">
-        <button
-          type="button"
-          className="tog flag"
-          aria-pressed={effFlag}
-          title="Flag as urgent (!)"
-          onClick={() => setFlagOn((v) => !v)}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"><path d="M5 21V4h13l-2.5 4L18 12H5" /></svg>Flag
-        </button>
-        <button
-          type="button"
-          className="tog bell"
-          aria-pressed={effRemind}
-          title="Remind me (remind)"
-          onClick={() => setBellOn((v) => !v)}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"><path d="M6 9a6 6 0 1 1 12 0c0 4 1.5 5.5 1.5 5.5h-15S6 13 6 9" /><path d="M10 18a2 2 0 0 0 4 0" /></svg>Remind
-        </button>
-        <label className={`tog${effDueTime ? ' time-on' : ''}`} title="Due time (optional)">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></svg>
-          <input
-            type="time"
-            value={timeOn}
-            onChange={(e) => {
-              setTimeOn(e.target.value);
-              timeEdited.current = true;
-            }}
-            aria-label="Due time"
-          />
-        </label>
-        <span className="cap-hint mono">try: <b className="k-cat">#Money</b> · <b className="k-date">tomorrow / Friday / Nov 10 / in 3 days</b> · <b className="k-rec">monthly</b> · <b className="k-bang">!</b> · <b style={{ color: 'var(--ok)' }}>remind</b></span>
-      </div>
-      <div className="cap-meta">
-        {error ? (
-          <span className="cap-error">{error}</span>
-        ) : parsed.title ? (
+      <div className="capbar">
+        <span className="plus" aria-hidden="true"><IconPlus /></span>
+        <textarea
+          ref={taRef}
+          id="capture-input"
+          className="capin"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onInput={(e) => {
+            const el = e.target as HTMLTextAreaElement;
+            el.style.height = 'auto';
+            el.style.height = Math.min(el.scrollHeight, 84) + 'px';
+          }}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void submit();
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              reset();
+              (e.target as HTMLTextAreaElement).blur();
+            }
+          }}
+          placeholder={PLACEHOLDERS[phIndex]}
+          aria-label="Quick add"
+          autoComplete="off"
+          spellCheck={false}
+          rows={1}
+          style={{ resize: 'none', maxHeight: 84, lineHeight: 1.4 }}
+        />
+        {text.trim() ? (
           <>
-            {parsed.due_at && <span className="pill due">{parsed.due_at}</span>}
-            {effDueTime && <span className="pill time">{clockIcon}{effDueTime}</span>}
-            {parsed.category_name && (
-              <span className="pill" style={parsedCat ? { color: parsedCat.color, borderColor: `color-mix(in srgb, ${parsedCat.color} 38%, transparent)`, background: `color-mix(in srgb, ${parsedCat.color} 10%, transparent)` } : undefined}>
-                <span className="cat-dot" style={{ background: parsedCat?.color ?? 'currentColor' }} />{parsed.category_name}
-              </span>
-            )}
-            {parsed.recurrence !== 'none' && <span className="pill rec">{parsed.recurrence}</span>}
-            {effFlag && <span className="pill flag">{flagIcon}flag</span>}
-            {effRemind && <span className="pill remind">{bellIcon}remind{parsed.remind_at ? ' → Telegram' : ''}</span>}
+            <label className="cap-time" title="Due time (optional)">
+              <input
+                type="time"
+                value={timeOn}
+                onChange={(e) => {
+                  setTimeOn(e.target.value);
+                  timeEdited.current = true;
+                }}
+                aria-label="Due time"
+                style={{ width: '100%', border: 0, background: 'none', color: 'inherit', font: 'inherit', outline: 'none' }}
+              />
+            </label>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-pressed={effFlag}
+              aria-label="Flag as urgent"
+              title="Flag as urgent (!)"
+              style={effFlag ? { color: 'var(--danger)' } : undefined}
+              onClick={() => setFlagOn((v) => !v)}
+            >
+              <IconFlag />
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-pressed={effRemind}
+              aria-label="Remind me"
+              title="Remind me (remind)"
+              style={effRemind ? { color: 'var(--accent)' } : undefined}
+              onClick={() => setBellOn((v) => !v)}
+            >
+              <IconBell />
+            </button>
+            <button
+              type="button"
+              className="btn primary sm"
+              onClick={() => void submit()}
+              disabled={busy || !parsed.title}
+            >
+              Log it
+            </button>
           </>
         ) : (
-          <span className="cap-meta-empty">…</span>
+          <span className="kbd">N</span>
         )}
       </div>
+
+      {(focused || !!text.trim()) && (
+        <div className="captips">
+          {text.trim() && parsed.title ? (
+            <>
+              {parsed.category_name && (
+                <span
+                  className="tk t-tag"
+                  style={parsedCat ? {
+                    color: parsedCat.color,
+                    borderColor: `color-mix(in srgb, ${parsedCat.color} 40%, transparent)`,
+                    background: `color-mix(in srgb, ${parsedCat.color} 10%, transparent)`,
+                  } : undefined}
+                >
+                  #{parsed.category_name}
+                </span>
+              )}
+              {parsed.due_at && <span className="tk t-date">{dayPhrase(parsed.due_at, today)}</span>}
+              {effDueTime && <span className="tk t-time">{fmtClock(effDueTime)}</span>}
+              {effRec !== 'none' && (
+                <button
+                  type="button"
+                  className={`tk t-repeat${recUnpicked ? ' pick' : ''}`}
+                  title="Repeat — click to change the cadence"
+                  aria-label={`Repeat: ${recUnpicked ? 'not chosen yet, defaults to weekly' : effRec}. Click to change.`}
+                  onClick={() => setRecurOn(recUnpicked ? effRec : nextCadence(effRec))}
+                >
+                  {recUnpicked ? 'repeat · pick' : effRec}
+                </button>
+              )}
+              {effFlag && <span className="tk t-bang">flag</span>}
+              {effRemind && <span className="tk t-remind">remind</span>}
+            </>
+          ) : (
+            <>
+              <span className="tk t-tag">#tag</span>
+              <span className="tk t-date">date</span>
+              <span className="tk t-time">time</span>
+              <span className="tk t-repeat">repeat</span>
+              <span className="tk t-bang">!</span>
+              <span className="tk t-remind">remind</span>
+            </>
+          )}
+          <span className="tiphint">↵ log · esc close</span>
+        </div>
+      )}
+
+      {error && <span className="cap-msg bad" role="status">{error}</span>}
     </div>
   );
 }

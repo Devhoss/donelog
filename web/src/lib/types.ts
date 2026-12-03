@@ -5,6 +5,7 @@ export type RecurrenceAnchor = 'fixed' | 'completion';
 export type ThemeName = 'near-black' | 'charcoal' | 'paper';
 export type AccentName = 'white' | 'blue' | 'green' | 'pink' | 'orange' | 'purple' | 'cyan' | 'yellow' | 'indigo';
 export type ActivityEvent = 'created' | 'completed' | 'abandoned' | 'deferred' | 'reopened' | 'skipped';
+export type RowStyle = 'wash' | 'ring';
 
 export interface Task {
   id: number;
@@ -71,6 +72,8 @@ export interface Settings {
   remind_default: string;
   phone_reminders: boolean;
   week_start: string;
+  row_style?: RowStyle;
+  time_format?: '12h' | '24h';
   default_category_id?: number;
   tg_bot: string;
   tg_chat: string;
@@ -122,4 +125,19 @@ export interface ReviewResult {
   monthly: { month: string; done: number }[];
   longest_open: { id: number; title: string; days_open: number }[];
   abandoned_list: { id: number; title: string; reason: string; abandoned_at: string }[];
+}
+
+export interface DayCount {
+  date: string;
+  done: number;
+  abandoned: number;
+  skipped: number;
+  items: { id: number; title: string }[];
+}
+
+export interface ReviewDays {
+  from: string;
+  to: string;
+  timezone: string;
+  days: DayCount[];
 }

@@ -57,8 +57,16 @@ func (s *Store) Review(userID int64, rangeStr string, now time.Time) (ReviewResu
 	var useRange bool
 	switch rangeStr {
 	case "week":
-		start = nowCairo.AddDate(0, 0, -7)
-		end = nowCairo
+		// "Week" means the week containing today, on the owner's week-start
+		// day — the same boundary the calendar and the Today header use.
+		weekStart := 6
+		if st, err := s.GetSettings(userID); err == nil {
+			weekStart = st.WeekStart
+		}
+		day := time.Date(nowCairo.Year(), nowCairo.Month(), nowCairo.Day(), 0, 0, 0, 0, loc)
+		offset := (int(day.Weekday()) - weekStart + 7) % 7
+		start = day.AddDate(0, 0, -offset)
+		end = start.AddDate(0, 0, 7)
 		useRange = true
 	case "month":
 		start = time.Date(nowCairo.Year(), nowCairo.Month(), 1, 0, 0, 0, 0, loc)

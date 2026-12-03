@@ -7,7 +7,7 @@ import type { ReviewResult, Task } from '../lib/types';
 vi.mock('../lib/user', () => ({ useUser: () => ({ timezone: 'America/New_York' }) }));
 
 import { SearchPalette } from '../components/SearchPalette';
-import { DoneLog } from './DoneLog';
+import { Ledger } from './Ledger';
 import { Review } from './Review';
 
 const task: Task = {
@@ -31,19 +31,18 @@ function renderWithCache(element: React.ReactElement, entries: Array<[unknown[],
 }
 
 describe('ledger account timezone', () => {
-  it('groups and displays DoneLog entries in the account month and clock', () => {
+  it('groups and displays closed entries in the account month and clock', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-01T02:30:00Z'));
     try {
-      const html = renderWithCache(createElement(DoneLog), [
+      const html = renderWithCache(createElement(Ledger, {}), [
         [['tasks', 'all'], [task]],
         [['categories'], []],
       ]);
 
-      expect(html).toContain('<option value="2026-11">Nov 2026</option>');
-      expect(html).toContain('>2026-11-30</span>');
-      expect(html).toContain('>21:30</span>');
-      expect(html).toContain('1d open');
+      expect(html).toContain('November 2026');
+      expect(html).toContain('21:30');
+      expect(html).not.toContain('December 2026');
     } finally {
       vi.useRealTimers();
     }
@@ -60,13 +59,13 @@ describe('ledger account timezone', () => {
       updated_at: '2026-12-01T02:30:00Z',
       completed_at: undefined,
     };
-    const html = renderWithCache(createElement(DoneLog), [
+    const html = renderWithCache(createElement(Ledger, {}), [
       [['tasks', 'all'], [skipped]],
       [['categories'], []],
     ]);
 
-    expect(html).toContain('<option value="2026-11">Nov 2026</option>');
-    expect(html).not.toContain('<option value="2026-12">Dec 2026</option>');
+    expect(html).toContain('November 2026');
+    expect(html).not.toContain('December 2026');
   });
 
   it('uses the account capture date for search result ages', () => {

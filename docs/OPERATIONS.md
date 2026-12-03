@@ -135,8 +135,9 @@ public HTTPS route is serving the new bundle.
 
 Sessions can be revoked by a password reset. Native clients preserve their
 local outbox on a `401` and replay it after the next sign-in. Explicit sign-out
-and explicit local-data Reset are destructive local operations and are not
-recovery mechanisms.
+and Reset local data (Settings → Account & server, a danger-zone action behind a
+confirmation that warns about unsynced changes) are destructive local operations
+and are not recovery mechanisms.
 
 Physical-phone reminder acceptance remains a release gate. Automated tests do
 not replace checks for exact alarms, reboot recovery, notification permission,
