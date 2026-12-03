@@ -103,8 +103,8 @@ the session user: a second account sees only its own tasks, categories,
 activity, review, and export. Fetching, updating, transitioning, archiving,
 stop/resume-series, or deleting a row owned by another user behaves as
 missing → `404` (or `400` for a `category_id`/default-category reference to
-another user's category). Seeded categories (Work, Money, Personal, Admin,
-Health) are copied per user at signup — `categories` is unique on
+another user's category). Seeded categories (Health, Money, Work, Home,
+Learning) are copied per user at signup — `categories` is unique on
 `(user_id, name)`, so each user can independently archive/rename/create
 categories with the same names. Data predating this migration was wiped
 (test data); there is no legacy ownership to preserve — on an empty DB the
@@ -130,8 +130,10 @@ first signup is seeded fresh.
 }
 ```
 
-Categories are seeded per user: Work `#0A84FF`, Money `#30D158`, Personal `#FF9F0A`,
-Admin `#BF5AF2`, Health `#FF375F` (each user gets its own copies at signup).
+Categories are seeded per user: Health `#4E9E6F`, Money `#C08A2D`, Work `#5B7EA6`,
+Home `#C25E4A`, Learning `#8E68A8` (each user gets its own copies at signup; migration
+013 moves existing default tags from the old names/colours to these, leaving
+hand-edited tags alone).
 
 ## Endpoints
 
@@ -350,10 +352,12 @@ A second account always starts from the defaults
 `remind_default=true`, `week_start=6` (Saturday, 0=Sunday)) and its writes
 never touch another user's row.
 
-`GET /api/settings` → `200 {"settings":{"theme","accent","digest_on","digest_time","remind_default","phone_reminders","week_start","row_style","default_category_id","tg_bot","tg_chat","tg_connected","seq"}}`. The Telegram bot token is write-only and is **never** returned, logged, or included in any response or export.
+`GET /api/settings` → `200 {"settings":{"theme","accent","digest_on","digest_time","remind_default","phone_reminders","week_start","row_style","time_format","default_category_id","tg_bot","tg_chat","tg_connected","seq"}}`. The Telegram bot token is write-only and is **never** returned, logged, or included in any response or export.
 
-- `PUT /api/settings` partial `{theme?,accent?,digest_on?,digest_time?,remind_default?,week_start?,row_style?,default_category_id?}` → `200 {"settings":...}`. Enums: `theme: near-black|charcoal|paper`,
+- `PUT /api/settings` partial `{theme?,accent?,digest_on?,digest_time?,remind_default?,week_start?,row_style?,time_format?,default_category_id?}` → `200 {"settings":...}`. Enums: `theme: near-black|charcoal|paper`,
   `accent: white|blue|green|pink|orange|purple|cyan|yellow|indigo`,
+  `time_format: 12h|24h` (default `24h`; migration `014_time_format.sql` adds
+  `user_settings.time_format` — a display preference, stored times stay 24-hour),
   `row_style: wash|ring` (default `wash`; migration `012_row_style.sql` adds
   `user_settings.row_style`, so an older database keeps every existing row and
   gains the default — additive, no client dependency), `week_start: 0-6 int or saturday|sunday|monday|...` (normalized to int), `digest_time: HH:MM`. Invalid values → `400`. `default_category_id: null` clears the default.
@@ -372,7 +376,7 @@ never touch another user's row.
   `from`/`to` are inclusive, must be given together, and may span at most 53
   weeks. `items` holds at most the 3 newest **done** rows of that day (ids and
   titles) for the tooltip. Range violations and malformed values → `400`.
-- `GET /api/review?range=week|month|year|all` (default `month`, ledger-timezone boundaries) → `200 {"range","done","abandoned","skipped","still_open","overdue","completion_rate","by_category","monthly","longest_open","abandoned_list"}`. `done`/`abandoned`/`skipped` count tasks closed inside the range (`all` = lifetime); `still_open`/`overdue` are current (`overdue` = open/deferred with `due_at < today`). `completion_rate = done/(done+abandoned)` (`0` when denominator is 0). `monthly` is 12 `{month:YYYY-MM, done}` entries, oldest first, done counts per calendar month. `longest_open` is the 5 oldest open/deferred tasks with `days_open` in whole days in the ledger timezone. `abandoned_list` contains `{id,title,reason,abandoned_at}` inside the range. Invalid range → `400`.
+- `GET /api/review?range=week|month|year|all` (default `month`, ledger-timezone boundaries) → `200 {"range","done","abandoned","skipped","still_open","overdue","completion_rate","by_category","monthly","longest_open","abandoned_list"}`. `done`/`abandoned`/`skipped` count tasks closed inside the range (`week` = the calendar week containing today, starting on the user's `week_start` day; `month`/`year` = the calendar month/year; `all` = lifetime); `still_open`/`overdue` are current (`overdue` = open/deferred with `due_at < today`). `completion_rate = done/(done+abandoned)` (`0` when denominator is 0). `monthly` is 12 `{month:YYYY-MM, done}` entries, oldest first, done counts per calendar month. `longest_open` is the 5 oldest open/deferred tasks with `days_open` in whole days in the ledger timezone. `abandoned_list` contains `{id,title,reason,abandoned_at}` inside the range. Invalid range → `400`.
 
 ### Export
 
