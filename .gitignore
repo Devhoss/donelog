@@ -3,7 +3,8 @@ dist/
 server/internal/api/web-dist/*
 !server/internal/api/web-dist/.gitkeep
 !server/internal/api/web-dist/index.html
-data/
+# Only the server's data volume, not any directory named data in the tree.
+/data/
 *.db
 *.db-wal
 *.db-shm
