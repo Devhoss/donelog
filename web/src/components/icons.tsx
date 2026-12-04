@@ -38,6 +38,7 @@ export const IconBell = (p: P) => (<svg {...base(p)}><path d="M6 9a6 6 0 1 1 12 
 export const IconRepeat = (p: P) => (<svg {...base(p)}><path d="M4 9V7.5A2.5 2.5 0 0 1 6.5 5H18l-2.2-2.2M20 15v1.5A2.5 2.5 0 0 1 17.5 19H6l2.2 2.2" /></svg>);
 export const IconClock = (p: P) => (<svg {...base(p)}><circle cx="12" cy="12" r="8.5" /><path d="M12 7.6V12l3 1.9" /></svg>);
 export const IconCalendar = (p: P) => (<svg {...base(p)}><rect x="3.5" y="5" width="17" height="15.5" rx="2.5" /><path d="M3.5 10h17M8 3.5V6M16 3.5V6" /></svg>);
+export const IconLayers = (p: P) => (<svg {...base(p)}><path d="M12 3 3 8l9 5 9-5-9-5Z" /><path d="m3 13 9 5 9-5" /></svg>);
 export const IconChevronDown = (p: P) => (<svg {...base(p)}><path d="M6 9.5l6 6 6-6" /></svg>);
 export const IconChevronRight = (p: P) => (<svg {...base(p)}><path d="M9 6l6 6-6 6" /></svg>);
 export const IconX = (p: P) => (<svg {...base(p)}><path d="M6 6l12 12M18 6L6 18" /></svg>);

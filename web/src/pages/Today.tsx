@@ -362,9 +362,10 @@ export function Today({
           <div key={g.key}>
             <div className={`grouph${g.over ? ' over' : ''}`}>
               <span className="name">
-                {g.name} · <b>{done} of {total}</b>
+                {g.name} · <b>{g.key === 'today' ? `${done} of ${total}` : g.items.length}</b>
               </span>
-              <span className="line"><i style={{ width: `${pct}%` }} /></span>
+              {/* Only Today carries a progress rule; the other groups just count. */}
+              <span className="line"><i style={{ width: g.key === 'today' ? `${pct}%` : 0 }} /></span>
             </div>
             <div className="list">
               {g.items.map((t) => (

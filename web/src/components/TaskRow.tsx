@@ -280,7 +280,7 @@ export function TaskRow({ task, cat, onOpen, onComplete, onDefer, onMore }: {
             {task.status === 'deferred' && (
               <span className="defb">
                 <i className="cdot" style={{ background: 'currentColor', margin: 0 }} />
-                deferred{task.deferred_until ? <span className="d"> → {task.deferred_until}</span> : null}
+                deferred{task.deferred_until ? <span className="d"> → {shortDate(task.deferred_until)}</span> : null}
               </span>
             )}
             {task.status === 'skipped' && <span className="defb">skipped</span>}

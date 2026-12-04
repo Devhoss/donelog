@@ -28,6 +28,8 @@ import { addDaysInZone } from './lib/timezone';
 import type { Category, Task } from './lib/types';
 import {
   IconBell, IconChevronDown, IconClock, IconExport, IconKeyboard, IconLedger, IconMenu,
+  IconCalendar,
+  IconLayers,
   IconReview, IconSearch, IconSettings, IconTag, IconToday, IconX,
 } from './components/icons';
 
@@ -483,8 +485,7 @@ export function App() {
       const iso = addDaysInZone(start, i);
       const done = list.filter((t) => t.status === 'done' && (t.completed_at ?? '').slice(0, 10) === iso).length;
       const due = list.filter((t) => (t.status === 'open' || t.status === 'deferred') && t.due_at === iso).length;
-      const owed = list.filter((t) => (t.status === 'open' || t.status === 'deferred') && !!t.due_at && t.due_at < iso).length;
-      return { iso, done, due, owed };
+      return { iso, done, due };
     });
   }, [tasks.data, today, weekStart]);
 
@@ -507,7 +508,10 @@ export function App() {
 
   const [title, subtitle, lede] = TITLES[view];
   const initial = (user?.username ?? '?').slice(0, 1).toUpperCase();
-  const progress = counts.open + counts.doneToday === 0 ? 0 : counts.doneToday / (counts.open + counts.doneToday);
+  // The ring counts what today actually asks for: what was recorded today plus
+  // what is due today. Every open task would make the ring and the caption
+  // disagree.
+  const progress = counts.today + counts.doneToday === 0 ? 0 : counts.doneToday / (counts.today + counts.doneToday);
   const syncTone = !online ? 'off' : queued > 0 ? 'err' : 'ok';
   const lastSyncTime = syncedAt ? fmtUserTime(new Date(syncedAt), timezone) : null;
   const syncText = !online
@@ -570,7 +574,7 @@ export function App() {
 
       <div className="sb-body">
       <button className="sb-head" aria-expanded={calendarOpen} onClick={() => setCalendarOpen((v) => !v)}>
-        <IconToday /> Calendar <IconChevronDown className="chev" />
+        <IconCalendar /> Calendar <IconChevronDown className="chev" />
       </button>
       <div className="sb-pane" hidden={!calendarOpen}>
         <div className="sb-calhead">{calendar.monthLabel}</div>
@@ -594,7 +598,7 @@ export function App() {
       </div>
 
       <button className="sb-head" aria-expanded={viewsOpen} onClick={() => setViewsOpen((v) => !v)}>
-        <IconReview /> Views <IconChevronDown className="chev" />
+        <IconLayers /> Views <IconChevronDown className="chev" />
       </button>
       <div className="sb-pane" hidden={!viewsOpen}>
         {viewKeys.map((k) => (
@@ -765,7 +769,7 @@ export function App() {
                 <circle className="b" cx="50" cy="50" r="42" />
                 <circle className="f" cx="50" cy="50" r="42" strokeDasharray={`${2 * Math.PI * 42}`} strokeDashoffset={`${2 * Math.PI * 42 * (1 - progress)}`} />
               </svg>
-              <b>{counts.doneToday}/{counts.open + counts.doneToday}</b>
+              <b>{counts.doneToday}/{counts.doneToday + counts.today}</b>
             </div>
             <p>
               <strong>{counts.today === 0 ? 'All recorded' : `${counts.today} to go`}</strong>
@@ -797,7 +801,7 @@ export function App() {
           <h4>This week</h4>
           <div className="gl-week">
             {weekBars.map((w) => {
-              const cls = w.done ? 'b' : w.owed ? 'b owed' : w.due ? 'b due' : 'b none';
+              const cls = w.done ? 'b' : w.due ? 'b due' : 'b none';
               return (
                 <div className="d" key={w.iso} title={`${w.iso} · ${w.done} recorded · ${w.due} due`}>
                   <span className={cls} style={{ height: w.done ? 10 + Math.min(30, w.done * 8) : 10 }} />
