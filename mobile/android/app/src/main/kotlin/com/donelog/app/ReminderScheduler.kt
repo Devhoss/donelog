@@ -158,7 +158,7 @@ object ReminderScheduler {
             Notification.Builder(context)
         }
         builder
-            .setSmallIcon(android.R.drawable.ic_popup_reminder)
+            .setSmallIcon(R.drawable.ic_stat_donelog)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))

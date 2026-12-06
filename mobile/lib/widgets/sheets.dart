@@ -485,123 +485,128 @@ class _TaskSheetState extends State<_TaskSheet> {
     final created = task?.created ?? entry?.at ?? store.today;
     final acts = task != null ? store.activityFor(task) : store.activityForEntry(entry!);
 
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        const Gripper(),
-        SheetHead(
-          label: '${_closed ? 'Record' : 'Task'} · ${cat?.name ?? 'no category'}',
-          onClose: () => Navigator.of(context).pop(),
-        ),
-        Flexible(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: _titleController,
-                  style: logText(size: 23, weight: 500, height: 1.25, color: t.text, letterSpacing: -.2),
-                  decoration: const InputDecoration(border: InputBorder.none, isDense: true, contentPadding: EdgeInsets.zero),
-                  readOnly: _closed,
-                  onChanged: (value) {
-                    if (task != null) store.renameTask(task, value);
-                  },
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 7,
-                  runSpacing: 7,
-                  children: [
-                    if (cat != null) _Pill(cat.name, color: cat.color, dot: cat.color),
-                    _Pill('${daysBetween(store.today, created).clamp(0, 9999)}d since capture', color: null),
-                    if ((task?.rec ?? entry?.rec ?? Recurrence.none) != Recurrence.none)
-                      _Pill('${(task?.rec ?? entry!.rec).label} series', color: t.plum),
-                    if (task?.status == TaskStatus.deferred)
-                      _Pill('deferred → ${fmtDay(task!.deferred ?? store.today)}', color: t.info),
-                    if (task?.seriesStopped == true) _Pill('series stopped', color: t.warn),
-                  ],
-                ),
-                if (entry?.reason != null) ...[
-                  const SizedBox(height: 12),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: t.bg,
-                      border: Border.all(color: t.line),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text.rich(
-                      TextSpan(
-                        style: logText(size: 12.5, height: 1.5, color: t.dim),
-                        children: [
-                          TextSpan(text: 'Kept with a reason. ', style: TextStyle(color: t.text, fontWeight: FontWeight.w600)),
-                          TextSpan(text: entry!.reason!),
-                        ],
+    return Padding(
+      // The keyboard would otherwise cover the notes field and the action
+      // bar, with no scroll room left below them.
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Gripper(),
+          SheetHead(
+            label: '${_closed ? 'Record' : 'Task'} · ${cat?.name ?? 'no category'}',
+            onClose: () => Navigator.of(context).pop(),
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: _titleController,
+                    style: logText(size: 23, weight: 500, height: 1.25, color: t.text, letterSpacing: -.2),
+                    decoration: const InputDecoration(border: InputBorder.none, isDense: true, contentPadding: EdgeInsets.zero),
+                    readOnly: _closed,
+                    onChanged: (value) {
+                      if (task != null) store.renameTask(task, value);
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 7,
+                    runSpacing: 7,
+                    children: [
+                      if (cat != null) _Pill(cat.name, color: cat.color, dot: cat.color),
+                      _Pill('${daysBetween(store.today, created).clamp(0, 9999)}d since capture', color: null),
+                      if ((task?.rec ?? entry?.rec ?? Recurrence.none) != Recurrence.none)
+                        _Pill('${(task?.rec ?? entry!.rec).label} series', color: t.plum),
+                      if (task?.status == TaskStatus.deferred)
+                        _Pill('deferred → ${fmtDay(task!.deferred ?? store.today)}', color: t.info),
+                      if (task?.seriesStopped == true) _Pill('series stopped', color: t.warn),
+                    ],
+                  ),
+                  if (entry?.reason != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: t.bg,
+                        border: Border.all(color: t.line),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text.rich(
+                        TextSpan(
+                          style: logText(size: 12.5, height: 1.5, color: t.dim),
+                          children: [
+                            TextSpan(text: 'Kept with a reason. ', style: TextStyle(color: t.text, fontWeight: FontWeight.w600)),
+                            TextSpan(text: entry!.reason!),
+                          ],
+                        ),
                       ),
                     ),
+                  ],
+                  const SizedBox(height: 16),
+                  MiniSeg<int>(
+                    options: const [(0, 'Details'), (1, 'Activity')],
+                    value: _tab,
+                    onChanged: (v) => setState(() => _tab = v),
+                    scroll: false,
                   ),
+                  if (_tab == 0 && task != null) ..._details(t, store, task),
+                  if (_tab == 0 && _closed)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 18),
+                      child: Text('This record is closed. Reopen it to put it back on today.',
+                          style: logText(size: 12.5, height: 1.5, color: t.faint)),
+                    ),
+                  if (_tab == 1) _activity(t, acts),
                 ],
-                const SizedBox(height: 16),
-                MiniSeg<int>(
-                  options: const [(0, 'Details'), (1, 'Activity')],
-                  value: _tab,
-                  onChanged: (v) => setState(() => _tab = v),
-                  scroll: false,
-                ),
-                if (_tab == 0 && task != null) ..._details(t, store, task),
-                if (_tab == 0 && _closed)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 18),
-                    child: Text('This record is closed. Reopen it to put it back on today.',
-                        style: logText(size: 12.5, height: 1.5, color: t.faint)),
-                  ),
-                if (_tab == 1) _activity(t, acts),
-              ],
+              ),
             ),
           ),
-        ),
-        Container(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          decoration: BoxDecoration(color: t.bg2, border: Border(top: BorderSide(color: t.line))),
-          child: _closed
-              ? LogButton(
-                  'Reopen',
-                  kind: LogButtonKind.primary,
-                  expand: true,
-                  onTap: () {
-                    store.reopen(entry!.id);
-                    Navigator.of(context).pop();
-                  },
-                )
-              : Row(
-                  children: [
-                    Expanded(
-                      child: LogButton(
-                        'Record it',
-                        kind: LogButtonKind.primary,
-                        icon: AppIconName.check,
-                        expand: true,
-                        onTap: () {
-                          final id = task!.id;
+          Container(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+            decoration: BoxDecoration(color: t.bg2, border: Border(top: BorderSide(color: t.line))),
+            child: _closed
+                ? LogButton(
+                    'Reopen',
+                    kind: LogButtonKind.primary,
+                    expand: true,
+                    onTap: () {
+                      store.reopen(entry!.id);
+                      Navigator.of(context).pop();
+                    },
+                  )
+                : Row(
+                    children: [
+                      Expanded(
+                        child: LogButton(
+                          'Record it',
+                          kind: LogButtonKind.primary,
+                          icon: AppIconName.check,
+                          expand: true,
+                          onTap: () {
+                            final id = task!.id;
+                            Navigator.of(context).pop();
+                            store.complete(id);
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      LogButton(
+                        '',
+                        icon: AppIconName.more,
+                        onTap: () async {
                           Navigator.of(context).pop();
-                          store.complete(id);
+                          await showRowActions(context, task!);
                         },
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    LogButton(
-                      '',
-                      icon: AppIconName.more,
-                      onTap: () async {
-                        Navigator.of(context).pop();
-                        await showRowActions(context, task!);
-                      },
-                    ),
-                  ],
-                ),
-        ),
-      ],
+                    ],
+                  ),
+          ),
+        ],
+      ),
     );
   }
 
