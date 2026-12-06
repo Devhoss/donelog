@@ -578,7 +578,6 @@ export function App() {
               (user?.username ?? 'you').trim().slice(0, 1).toUpperCase()
             )}
           </span>
-          <i className={`sd ${syncTone}`} />
         </div>
         <span className="greet">{greetingFor(new Date(), timezone)}</span>
         <span className="name">{user?.username ?? 'you'}</span>

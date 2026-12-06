@@ -68,6 +68,9 @@ export function Login({ onDone }: { onDone: () => void }) {
   const [serverUrl, setServerUrl] = useState(() => (hasNativeServerUrl() ? getApiBase() : ''));
   const [serverErr, setServerErr] = useState('');
   const [serverBusy, setServerBusy] = useState(false);
+  // Whether a server is already saved, so the login card can offer the way back
+  // to that address and the address screen can offer the way back to log in.
+  const [savedServer] = useState(() => isNative() && hasNativeServerUrl());
 
   const switchMode = (m: Mode) => {
     setMode(m);
@@ -217,6 +220,21 @@ export function Login({ onDone }: { onDone: () => void }) {
           <p style={{ color: 'var(--faint)', fontSize: 12, lineHeight: 1.5, marginTop: 14 }}>
             The https:// address of your server, tested before it is saved. Kept on this device only — change it later in Settings.
           </p>
+          {savedServer && (
+            <p style={{ textAlign: 'center', marginTop: 10, fontSize: 13, color: 'var(--dim)' }}>
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => {
+                  setNeedsServer(false);
+                  setServerErr('');
+                  setErr('');
+                }}
+              >
+                Back to log in
+              </button>
+            </p>
+          )}
         </div>
       </div>
     );
@@ -266,6 +284,21 @@ export function Login({ onDone }: { onDone: () => void }) {
             <p style={{ textAlign: 'center', marginTop: 6, fontSize: 13, color: 'var(--dim)' }}>
               No account yet? <button type="button" className="btn ghost sm" onClick={() => switchMode('signup')}>Create one</button>
             </p>
+            {savedServer && (
+              <p style={{ textAlign: 'center', marginTop: 6, fontSize: 13, color: 'var(--dim)' }}>
+                <button
+                  type="button"
+                  className="btn ghost sm"
+                  onClick={() => {
+                    setServerUrl(getApiBase());
+                    setNeedsServer(true);
+                    setErr('');
+                  }}
+                >
+                  Change server
+                </button>
+              </p>
+            )}
           </form>
         ) : mode === 'login' ? (
           resetStage === 1 ? (

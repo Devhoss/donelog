@@ -125,12 +125,11 @@ class _AuthScreenState extends State<AuthScreen> {
         t: t,
       ),
       if (session.serverUrl != null) ...[
-        const SizedBox(height: 12),
-        Center(
-          child: GestureDetector(
-            onTap: () => setState(() => _editingServer = false),
-            child: Text('Back to sign in', style: logText(size: 12.5, weight: 500, color: t.dim)),
-          ),
+        const SizedBox(height: 10),
+        _SecondaryButton(
+          label: 'Back to sign in',
+          onTap: () => setState(() => _editingServer = false),
+          t: t,
         ),
       ],
     ];
@@ -184,24 +183,21 @@ class _AuthScreenState extends State<AuthScreen> {
         t: t,
       ),
       const SizedBox(height: 12),
-      Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          GestureDetector(
-            onTap: () => _toast('Password recovery is not on this phone yet'),
-            child: Text('Forgot password?', style: logText(size: 12.5, weight: 500, color: t.dim)),
-          ),
-          const SizedBox(width: 14),
-          Text('·', style: logText(size: 12.5, color: t.faint)),
-          const SizedBox(width: 14),
-          GestureDetector(
-            onTap: () => setState(() {
-              _server.text = session.serverUrl ?? '';
-              _editingServer = true;
-            }),
-            child: Text('Change server', style: logText(size: 12.5, weight: 500, color: t.dim)),
-          ),
-        ],
+      Center(
+        child: GestureDetector(
+          onTap: () => _toast('Password recovery is not on this phone yet'),
+          child: Text('Forgot password?', style: logText(size: 12.5, weight: 500, color: t.dim)),
+        ),
+      ),
+      const SizedBox(height: 12),
+      // The server address lives on its own screen; this is the way back to it.
+      _SecondaryButton(
+        label: session.serverUrl == null ? 'Set server address' : 'Change server',
+        onTap: () => setState(() {
+          _server.text = session.serverUrl ?? '';
+          _editingServer = true;
+        }),
+        t: t,
       ),
     ];
   }
@@ -248,6 +244,33 @@ class _Label extends StatelessWidget {
         text.toUpperCase(),
         style: logText(size: 10.5, mono: true, letterSpacing: 1.6, color: t.faint),
       );
+}
+
+/// The quiet second action: an outlined bar the same width as the primary one,
+/// so "change the server" is found without hunting for a text link.
+class _SecondaryButton extends StatelessWidget {
+  const _SecondaryButton({required this.label, required this.onTap, required this.t});
+
+  final String label;
+  final VoidCallback onTap;
+  final LogTokens t;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        height: 46,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(LogRadius.m),
+          border: Border.all(color: t.line2),
+        ),
+        child: Text(label, style: logText(size: 14, weight: 500, color: t.text)),
+      ),
+    );
+  }
 }
 
 class _PrimaryButton extends StatelessWidget {

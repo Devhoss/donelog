@@ -1136,12 +1136,6 @@ button { font-family: inherit; }
 /* ---- sidebar header ---- */
 .sb-av .letter { inset: 5px; background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 62%, #000)); }
 .sb-av .letter svg { width: 20px; height: 20px; color: var(--accent-ink); }
-.sb-av .sd {
-  position: absolute; right: 0; bottom: 0; width: 11px; height: 11px; border-radius: 50%;
-  border: 2.5px solid var(--deep); background: var(--accent);
-}
-.sb-av .sd.off { background: var(--warn); }
-.sb-av .sd.err { background: var(--danger); }
 .sb-pane .vic { width: 12px; height: 12px; border-radius: 3.5px; border: 1.4px solid currentColor; opacity: .5; flex: none; }
 .sb-pane button[aria-pressed='true'] .vic { opacity: .9; }
 

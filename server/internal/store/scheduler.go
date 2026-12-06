@@ -63,9 +63,23 @@ func (s *Store) isSent(dedupeKey string) bool {
 	return err == nil && n > 0
 }
 
-func (s *Store) recordSent(dedupeKey string, at time.Time) error {
-	_, err := s.DB.Exec(`INSERT OR IGNORE INTO sent_reminders(dedupe_key,sent_at) VALUES(?,?)`, dedupeKey, fmtTime(at.UTC()))
-	return err
+// claimSent takes the dedupe key before the message goes out, so a second
+// server process (or a second tick overlapping a slow send) finds the key
+// already taken and stays quiet. The old check-then-send-then-record order let
+// two instances both pass the check and both deliver.
+func (s *Store) claimSent(dedupeKey string, at time.Time) (bool, error) {
+	res, err := s.DB.Exec(`INSERT OR IGNORE INTO sent_reminders(dedupe_key,sent_at) VALUES(?,?)`, dedupeKey, fmtTime(at.UTC()))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// releaseSent gives a key back after a delivery that may still succeed later
+// (a network or Telegram 5xx failure), so the next tick retries it.
+func (s *Store) releaseSent(dedupeKey string) {
+	_, _ = s.DB.Exec(`DELETE FROM sent_reminders WHERE dedupe_key=?`, dedupeKey)
 }
 
 const maxReminderClientOpID = 128
@@ -284,14 +298,20 @@ func (s *Store) RunDueReminders(sender Sender, now time.Time) (int, error) {
 				continue
 			}
 		}
-		if err := sendWithRetry(sender, *st.TgToken, st.TgChat, text); err != nil {
-			if Is4xx(err) {
-				_ = s.recordSent(key, now)
-			}
+		claimed, err := s.claimSent(key, now)
+		if err != nil {
+			return sent, err
+		}
+		if !claimed {
 			continue
 		}
-		if err := s.recordSent(key, now); err != nil {
-			return sent, err
+		if err := sendWithRetry(sender, *st.TgToken, st.TgChat, text); err != nil {
+			// A 4xx (bad token, blocked chat) will never succeed, so the claim
+			// stands. Anything else stays retryable on the next tick.
+			if !Is4xx(err) {
+				s.releaseSent(key)
+			}
+			continue
 		}
 		sent++
 	}
@@ -357,14 +377,18 @@ func (s *Store) RunDigest(sender Sender, now time.Time) (bool, error) {
 			b.WriteString(t + "\n")
 		}
 		text := b.String()
-		if err := sendWithRetry(sender, *st.TgToken, st.TgChat, text); err != nil {
-			if Is4xx(err) {
-				_ = s.recordSent(key, now)
-			}
+		claimed, err := s.claimSent(key, now)
+		if err != nil {
+			return sentAny, err
+		}
+		if !claimed {
 			continue
 		}
-		if err := s.recordSent(key, now); err != nil {
-			return sentAny, err
+		if err := sendWithRetry(sender, *st.TgToken, st.TgChat, text); err != nil {
+			if !Is4xx(err) {
+				s.releaseSent(key)
+			}
+			continue
 		}
 		sentAny = true
 	}
