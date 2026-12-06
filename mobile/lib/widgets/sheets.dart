@@ -63,9 +63,10 @@ class _ComposerSheetState extends State<_ComposerSheet> {
   Widget build(BuildContext context) {
     final t = LogTokens.of(context);
     final store = widget.store;
-    final controller = _controller ??= HighlightingController(cats: store.cats, tokens: t);
+    final activeCats = store.cats.where((c) => !c.archived).toList();
+    final controller = _controller ??= HighlightingController(cats: activeCats, tokens: t);
     final parsed = parseCapture(controller.text);
-    final cat = categoryFor(store.cats, parsed.categoryName);
+    final cat = categoryFor(activeCats, parsed.categoryName);
     final canLog = !parsed.isEmpty;
 
     return Padding(
@@ -386,6 +387,7 @@ class _TaskSheetState extends State<_TaskSheet> {
                       _Pill('${(task?.rec ?? entry!.rec).label} series', color: t.plum),
                     if (task?.status == TaskStatus.deferred)
                       _Pill('deferred → ${fmtDay(task!.deferred ?? store.today)}', color: t.info),
+                    if (task?.seriesStopped == true) _Pill('series stopped', color: t.warn),
                   ],
                 ),
                 if (entry?.reason != null) ...[
@@ -497,12 +499,12 @@ class _TaskSheetState extends State<_TaskSheet> {
           child: MiniSeg<int?>(
             options: [
               (null, 'none'),
-              for (final c in store.cats) (c.id, c.name),
+              for (final c in store.cats.where((c) => !c.archived)) (c.id, c.name),
             ],
             value: task.cat,
             onChanged: (value) {
               setState(() => task.cat = value);
-              store.touch();
+              store.saveTask(task);
             },
           ),
         ),
@@ -521,7 +523,7 @@ class _TaskSheetState extends State<_TaskSheet> {
           );
           if (picked != null) {
             setState(() => task.due = picked);
-            store.touch();
+            store.saveTask(task);
           }
         },
       ),
@@ -538,7 +540,7 @@ class _TaskSheetState extends State<_TaskSheet> {
           );
           if (picked != null) {
             setState(() => task.time = '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}');
-            store.touch();
+            store.saveTask(task);
           }
         },
       ),
@@ -558,10 +560,75 @@ class _TaskSheetState extends State<_TaskSheet> {
             value: task.rec,
             onChanged: (value) {
               setState(() => task.rec = value);
-              store.touch();
+              store.saveTask(task);
             },
           ),
         ),
+      if (task.rec != Recurrence.none) ...[
+        FieldRow(
+          icon: AppIconName.repeat,
+          label: 'Next instance',
+          value: task.recurrenceAnchor == 'completion' ? 'from completion' : 'fixed date',
+          chevron: true,
+          onTap: () => setState(() => _editor = _editor == 'anchor' ? null : 'anchor'),
+        ),
+        if (_editor == 'anchor')
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: MiniSeg<String>(
+              options: const [('fixed', 'fixed date'), ('completion', 'from completion')],
+              value: task.recurrenceAnchor,
+              scroll: false,
+              onChanged: (value) {
+                setState(() => task.recurrenceAnchor = value);
+                store.saveTask(task);
+              },
+            ),
+          ),
+        FieldRow(
+          label: 'Series ends',
+          value: task.recurrenceEnd == null ? 'optional' : fmtDay(task.recurrenceEnd!),
+          valueColor: task.recurrenceEnd == null ? t.faint : null,
+          chevron: true,
+          onTap: () => setState(() => _editor = _editor == 'ends' ? null : 'ends'),
+        ),
+        if (_editor == 'ends')
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Column(
+              children: [
+                LogButton(
+                  task.recurrenceEnd == null ? 'Pick an end date' : 'Change end date (${fmtDay(task.recurrenceEnd!)})',
+                  expand: true,
+                  onTap: () async {
+                    final picked = await showDatePicker(
+                      context: context,
+                      initialDate: task.recurrenceEnd ?? task.due ?? store.today,
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime(2035),
+                    );
+                    if (picked != null) {
+                      setState(() => task.recurrenceEnd = picked);
+                      store.saveTask(task);
+                    }
+                  },
+                ),
+                if (task.recurrenceEnd != null) ...[
+                  const SizedBox(height: 8),
+                  LogButton(
+                    'No end date',
+                    kind: LogButtonKind.ghost,
+                    expand: true,
+                    onTap: () {
+                      setState(() => task.recurrenceEnd = null);
+                      store.saveTask(task);
+                    },
+                  ),
+                ],
+              ],
+            ),
+          ),
+      ],
       _Label('Attention', t),
       FieldRow(
         icon: AppIconName.flag,
@@ -570,7 +637,7 @@ class _TaskSheetState extends State<_TaskSheet> {
           value: task.flag,
           onChanged: (v) {
             setState(() => task.flag = v);
-            store.touch();
+            store.saveTask(task);
           },
         ),
       ),
@@ -581,12 +648,41 @@ class _TaskSheetState extends State<_TaskSheet> {
           value: task.remind,
           onChanged: (v) {
             setState(() => task.remind = v);
-            store.touch();
+            store.saveTask(task);
           },
         ),
       ),
-      if (task.remind)
-        FieldRow(label: 'When', value: task.time.isEmpty ? '09:00 that day' : '${task.time} that day'),
+      if (task.remind) ...[
+        FieldRow(
+          label: 'When',
+          value: _remindWhen(task),
+          valueColor: task.due == null ? t.faint : null,
+          chevron: true,
+          onTap: () => setState(() => _editor = _editor == 'remind' ? null : 'remind'),
+        ),
+        if (_editor == 'remind') ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: MiniSeg<int>(
+              options: const [(0, 'Same day'), (1, '1 day'), (2, '2 days'), (3, '3 days'), (7, '1 week')],
+              value: task.reminderOffsetDays,
+              scroll: false,
+              onChanged: (value) {
+                setState(() => task.reminderOffsetDays = value);
+                store.saveTask(task);
+              },
+            ),
+          ),
+          if (task.due == null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Text(
+                'Add a due date first — the reminder counts back from it.',
+                style: logText(size: 12.5, height: 1.45, color: t.faint),
+              ),
+            ),
+        ],
+      ],
       _Label('Where & notes', t),
       FieldRow(
         icon: AppIconName.search,
@@ -604,7 +700,7 @@ class _TaskSheetState extends State<_TaskSheet> {
             hint: 'Address or place name',
             onChanged: (v) {
               task.location = v;
-              store.touch();
+              store.saveTask(task);
             },
           ),
         ),
@@ -625,11 +721,60 @@ class _TaskSheetState extends State<_TaskSheet> {
             lines: 3,
             onChanged: (v) {
               task.notes = v;
-              store.touch();
+              store.saveTask(task);
             },
           ),
         ),
+      if (task.rec != Recurrence.none) ...[
+        _Label('Series', t),
+        if (task.seriesStopped)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Text(
+              'This series is stopped — recording or skipping this instance will not spawn another.',
+              style: logText(size: 12.5, height: 1.5, color: t.faint),
+            ),
+          ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            if (task.status == TaskStatus.open || task.status == TaskStatus.deferred)
+              LogButton(
+                'Skip this occurrence',
+                onTap: () {
+                  final id = task.id;
+                  Navigator.of(context).pop();
+                  store.skip(id);
+                },
+              ),
+            LogButton(
+              task.seriesStopped ? 'Resume series' : 'Stop series',
+              kind: task.seriesStopped ? LogButtonKind.secondary : LogButtonKind.ghost,
+              onTap: () {
+                final id = task.id;
+                Navigator.of(context).pop();
+                if (task.seriesStopped) {
+                  store.resumeSeries(id);
+                } else {
+                  store.stopSeries(id);
+                }
+              },
+            ),
+          ],
+        ),
+      ],
     ];
+  }
+
+  /// The date and clock time the reminder will fire at, counted back from the
+  /// due day exactly the way the server computes `remind_at`.
+  String _remindWhen(Task task) {
+    final due = task.due;
+    if (due == null) return 'needs a due date';
+    final at = addDays(due, -task.reminderOffsetDays);
+    final time = task.time.isEmpty ? '09:00' : task.time;
+    return '${fmtDay(at)} · $time';
   }
 
   Widget _activity(LogTokens t, List<ActivityEvent> acts) {

@@ -11,6 +11,7 @@ import 'package:donelog/screens/review_screen.dart';
 import 'package:donelog/screens/settings_screen.dart';
 import 'package:donelog/screens/today_screen.dart';
 import 'package:donelog/theme/tokens.dart';
+import 'package:donelog/widgets/avatar.dart';
 import 'package:donelog/widgets/floating_tab_bar.dart';
 import 'package:donelog/widgets/side_menu.dart';
 
@@ -176,6 +177,29 @@ void main() {
       expect(_store(tester).view, SavedView.next7);
       expect(_menuInteractive(tester), isFalse);
       expect(find.text('Next 7 days ✕'), findsOneWidget);
+
+      await _disposeApp(tester);
+    });
+
+    testWidgets('the drawer header is one row, the calendar starts closed and the version is quiet', (tester) async {
+      await tester.pumpWidget(_app());
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('menu-button')));
+      await tester.pumpAndSettle();
+
+      // Avatar + greeting + name share one row; the split logo wordmark is gone.
+      expect(find.byType(LogAvatar), findsOneWidget);
+      expect(find.textContaining('Good '), findsOneWidget);
+      expect(find.text('Done'), findsNothing);
+
+      // Calendar is collapsed on a fresh drawer, so Views/Tags fit on screen.
+      expect(find.text('NOVEMBER 2026'), findsNothing);
+      await tester.tap(find.text('Calendar'));
+      await tester.pumpAndSettle();
+      expect(find.text('NOVEMBER 2026'), findsOneWidget);
+
+      // The colophon is a label, not a control.
+      expect(find.text('v1.1.0'), findsOneWidget);
 
       await _disposeApp(tester);
     });

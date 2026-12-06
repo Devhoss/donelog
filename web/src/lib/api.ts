@@ -315,7 +315,8 @@ export function requestInit(init: RequestInit | undefined, auth: AuthSnapshot): 
     credentials: auth.native ? 'omit' : 'include',
     ...init,
     headers: {
-      'Content-Type': 'application/json',
+      // FormData has to set its own multipart boundary.
+      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
       ...(auth.native && auth.token ? { Authorization: `Bearer ${auth.token}` } : {}),
       ...(!auth.native && auth.webAccountId !== null ? { 'X-Donelog-Account-ID': String(auth.webAccountId) } : {}),
       ...((init?.headers as Record<string, string>) ?? {}),
@@ -390,6 +391,18 @@ async function req<T>(path: string, init?: RequestInit, opts?: ReqOptions): Prom
     assertAuthCurrent(auth, opts?.staleMessage);
     throw e;
   }
+}
+
+async function reqBlob(path: string): Promise<Blob | null> {
+  const auth = captureAuth();
+  const res = await fetch(url(path), requestInit({}, auth));
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    assertAuthCurrent(auth);
+    noteStatus(res.status, auth);
+    throw new ApiError(res.status, '');
+  }
+  return res.blob();
 }
 
 async function reqWithTimeout<T>(path: string, init?: RequestInit, ms = 8000, opts?: ReqOptions): Promise<T | { _offline: true }> {
@@ -496,6 +509,14 @@ export const api = {
     return reqWithTimeout<{ authed?: boolean; user?: Record<string, unknown> }>('api/auth-state', undefined, 8000, { quietUnauthorized: true });
   },
   getMe: () => req<{ user?: Record<string, unknown> } & Record<string, unknown>>('api/me'),
+  /** The signed-in account's picture; null when it has none. */
+  getAvatar: () => reqBlob('api/me/avatar'),
+  uploadAvatar: (file: File) => {
+    const form = new FormData();
+    form.append('file', file, file.name || 'avatar');
+    return req<{ user?: Record<string, unknown> }>('api/me/avatar', { method: 'POST', body: form });
+  },
+  deleteAvatar: () => req<{ user?: Record<string, unknown> }>('api/me/avatar', { method: 'DELETE' }),
   resetRequest: (identifier: string) => req<{ ok: true }>('api/reset/request', { method: 'POST', body: JSON.stringify({ identifier }) }),
   resetConfirm: (code: string, password: string) => req<{ ok: true }>('api/reset/confirm', { method: 'POST', body: JSON.stringify({ token: code, password }) }),
     putTimezone: (timezone: string) => req<{ user?: Record<string, unknown> }>('api/me/timezone', { method: 'PUT', body: JSON.stringify({ timezone }) }),

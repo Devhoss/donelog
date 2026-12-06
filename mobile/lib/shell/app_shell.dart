@@ -1,9 +1,8 @@
-import 'dart:math' as math;
-
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../data/app_store.dart';
+import '../data/avatar_store.dart';
 import '../data/models.dart';
 import '../data/session.dart';
 import '../screens/ledger_screen.dart';
@@ -12,6 +11,7 @@ import '../screens/search_screen.dart';
 import '../screens/settings_screen.dart';
 import '../screens/today_screen.dart';
 import '../theme/tokens.dart';
+import '../util/month_series.dart';
 import '../widgets/common.dart';
 import '../widgets/floating_tab_bar.dart';
 import '../widgets/side_menu.dart';
@@ -50,7 +50,6 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
   );
 
   bool _open = false;
-  MenuPane? _pane;
 
   @override
   void didChangeDependencies() {
@@ -71,6 +70,9 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
     setState(() => _open = !_open);
     if (_open) {
       _controller.forward();
+      // The picture is already in memory; this only notices a change made on
+      // another device (the web sidebar) and swaps it in quietly.
+      AvatarScope.maybeOf(context)?.refresh();
     } else {
       _controller.reverse();
     }
@@ -82,8 +84,17 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
     _controller.reverse();
   }
 
-  void _togglePane(MenuPane pane) {
-    setState(() => _pane = _pane == pane ? null : pane);
+  /// The open section lives in the store so the choice survives a restart;
+  /// Calendar starts collapsed, which keeps Views and Tags on screen.
+  MenuPane? _pane(AppStore store) => switch (store.openPaneKey) {
+        'calendar' => MenuPane.calendar,
+        'views' => MenuPane.views,
+        'tags' => MenuPane.tags,
+        _ => null,
+      };
+
+  void _togglePane(AppStore store, MenuPane pane) {
+    store.toggleOpenPane(pane.name);
   }
 
   @override
@@ -107,18 +118,22 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
               child: IgnorePointer(
                 ignoring: !_open,
                 child: SideMenu(
-                  userName: widget.session.user?.username ?? 'Hossa',
+                  userName: widget.session.user?.username ?? 'You',
                   greeting: store.greeting,
-                  progress: _dayProgress(store),
-                  sync: store.loadError
-                      ? SyncState.error
-                      : store.offline
-                          ? SyncState.offline
-                          : SyncState.ok,
+                  avatarBytes: AvatarScope.maybeOf(context)?.image,
+                  initial: widget.session.user?.username ?? 'You',
                   monthLabel: '$monthName ${store.today.year}',
                   today: store.today.day,
                   daysInMonth: DateTime(store.today.year, store.today.month + 1, 0).day,
                   firstWeekday: DateTime(store.today.year, store.today.month, 1).weekday % 7,
+                  series: MonthSeries.build(
+                    today: store.today,
+                    records: [
+                      for (final record in store.ledger)
+                        if (record.status == RecordStatus.done) record.at,
+                    ],
+                  ),
+                  drawChart: _open,
                   markedDays: {
                     for (final record in store.ledger)
                       if (record.at.year == store.today.year && record.at.month == store.today.month)
@@ -131,22 +146,33 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
                   },
                   views: [
                     for (final view in SavedView.values)
-                      MenuViewItem(view.label, store.viewCounts()[view] ?? 0),
+                      MenuViewItem(
+                        view.label,
+                        store.viewCounts()[view] ?? 0,
+                        pinned: store.isPinned(view),
+                      ),
                   ],
                   tags: [
-                    for (final cat in store.cats)
+                    for (final cat in store.cats.where((c) => !c.archived))
                       MenuTagItem(
                         cat.name,
                         cat.color,
                         store.openTasks.where((task) => task.cat == cat.id).length,
                       ),
                   ],
-                  openPane: _pane,
-                  onTogglePane: _togglePane,
+                  openPane: _pane(store),
+                  onTogglePane: (pane) => _togglePane(store, pane),
                   selectedView: store.view == null ? null : SavedView.values.indexOf(store.view!),
                   onSelectView: (i) {
                     final view = SavedView.values[i];
                     store.setView(store.view == view ? null : view);
+                    store.selectTab(0);
+                    _closeMenu();
+                  },
+                  onTogglePin: (i) => store.togglePinnedView(SavedView.values[i]),
+                  selectedDay: store.day?.day,
+                  onSelectDay: (day) {
+                    store.pickDay(DateTime(store.today.year, store.today.month, day));
                     store.selectTab(0);
                     _closeMenu();
                   },
@@ -264,12 +290,6 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
         ),
       ),
     );
-  }
-
-  double _dayProgress(AppStore store) {
-    final total = store.todayDone + store.todayOwed;
-    if (total == 0) return 0;
-    return math.min(1, store.todayDone / total);
   }
 
   static const _months = [

@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ACCENT_HEX, ACCENT_NAMES, THEMES, accentForTheme, hueOnTheme } from '../lib/contrast';
 import { useTheme } from '../lib/settings';
-import { CredentialPersistenceError, ServerSwitchError, api, captureAuth, getApiBase, isAuthCurrent, switchNativeServer } from '../lib/api';
+import { ApiError, CredentialPersistenceError, ServerSwitchError, api, captureAuth, getApiBase, isAuthCurrent, switchNativeServer } from '../lib/api';
+import { normalizeUser } from '../lib/auth';
+import { forgetAvatar, useAvatarPhoto } from '../lib/avatar';
 import { isNative, normalizeServerUrl } from '../lib/native';
 import type { ThemeName } from '../lib/types';
 import { ExportModal, Toasts, useToasts } from '../components/ExportModal';
@@ -253,7 +255,7 @@ export function Settings({ onLogout, onReset, synced }: { onLogout: (warning?: s
   const { state: themeState, setTheme, setAccent, setRowStyle } = useTheme();
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetBusy, setResetBusy] = useState(false);
-  const { user, timezone, setTimezone, clearUser } = useUser();
+  const { user, timezone, setTimezone, setUser, clearUser } = useUser();
   useTimeFormat(); // repaint every clock when the preference changes
   const qc = useQueryClient();
   const { toasts, push } = useToasts();
@@ -514,6 +516,59 @@ export function Settings({ onLogout, onReset, synced }: { onLogout: (warning?: s
   const activeCats = (categories.data ?? []).filter((c) => !c.archived);
   const openFor = (id: number) => (tasksQ.data ?? []).filter((t) => (t.status === 'open' || t.status === 'deferred') && t.category_id === id).length;
   const initial = (user?.username ?? '?').slice(0, 1).toUpperCase();
+  const avatarSrc = useAvatarPhoto(user?.avatarHash);
+  const avatarInput = useRef<HTMLInputElement | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+
+  // The server re-encodes to a square, so the browser sends the original file.
+  const changeAvatar = async (file: File) => {
+    if (avatarBusy) return;
+    if (!/^image\/(jpeg|png|webp)$/i.test(file.type)) {
+      push('warn', 'That file is not a picture', 'Choose a JPEG, PNG or WebP image.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      push('warn', 'That picture is too large', 'The limit is 5 MB.');
+      return;
+    }
+    const previous = user?.avatarHash;
+    setAvatarBusy(true);
+    try {
+      const res = await api.uploadAvatar(file);
+      const next = res.user ? normalizeUser(res.user) : null;
+      if (next) setUser(next);
+      forgetAvatar(previous);
+      push('ok', 'Profile picture updated', 'Shown here and in the phone app.');
+    } catch (e) {
+      push(
+        'danger',
+        'Could not upload the picture',
+        e instanceof ApiError && e.status === 413
+          ? 'The server refused it as too large.'
+          : 'Nothing changed — the old picture is still in place.',
+      );
+    } finally {
+      setAvatarBusy(false);
+      if (avatarInput.current) avatarInput.current.value = '';
+    }
+  };
+
+  const removeAvatar = async () => {
+    if (avatarBusy) return;
+    const previous = user?.avatarHash;
+    setAvatarBusy(true);
+    try {
+      const res = await api.deleteAvatar();
+      const next = res.user ? normalizeUser(res.user) : null;
+      if (next) setUser(next);
+      forgetAvatar(previous);
+      push('ok', 'Profile picture removed', 'The initial is back, here and on every device.');
+    } catch {
+      push('danger', 'Could not remove the picture', 'Nothing changed.');
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
 
   return (
     <div className="setpage">
@@ -532,12 +587,36 @@ export function Settings({ onLogout, onReset, synced }: { onLogout: (warning?: s
       {server && (
         <>
           <section className="setcard prof">
-            <span className="av" aria-hidden="true">{initial}</span>
+            <button
+              type="button"
+              className="av"
+              onClick={() => avatarInput.current?.click()}
+              disabled={avatarBusy}
+              aria-label="Change profile picture"
+              title="Change profile picture"
+            >
+              {avatarSrc ? <img src={avatarSrc} alt="" /> : initial}
+            </button>
+            <input
+              ref={avatarInput}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) void changeAvatar(file);
+              }}
+            />
             <div className="who">
               <b>{user?.username ?? 'you'}</b>
               <span>{user?.email ? `${user.email} · ` : ''}{host}</span>
+              {user?.avatarHash && (
+                <button type="button" className="linky" onClick={() => void removeAvatar()} disabled={avatarBusy}>
+                  Remove photo
+                </button>
+              )}
             </div>
-            <span className="spill" data-tone={synced?.startsWith('synced') ? 'ok' : 'off'}>{synced ?? 'local'}</span>
+            <span className="spill" data-tone={synced?.startsWith('synced') ? 'ok' : 'off'}>{avatarBusy ? 'saving…' : synced ?? 'local'}</span>
           </section>
           <div className="setgrid">
           <div className="setcol">

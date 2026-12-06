@@ -31,11 +31,14 @@ enum TaskStyle {
 }
 
 class Category {
-  Category({required this.id, required this.name, required this.color});
+  Category({required this.id, required this.name, required this.color, this.archived = false});
 
   final int id;
   String name;
   Color color;
+
+  /// Archived categories stay on historical records but leave the pickers.
+  bool archived;
 }
 
 class Task {
@@ -48,7 +51,11 @@ class Task {
     this.due,
     this.time = '',
     this.remind = false,
+    this.reminderOffsetDays = 0,
     this.rec = Recurrence.none,
+    this.recurrenceAnchor = 'fixed',
+    this.recurrenceEnd,
+    this.seriesStopped = false,
     this.deferred,
     required this.created,
     this.notes,
@@ -63,7 +70,20 @@ class Task {
   DateTime? due;
   String time;
   bool remind;
+
+  /// How many days before the due day the reminder fires (0 = that day).
+  int reminderOffsetDays;
   Recurrence rec;
+
+  /// `fixed` keeps the cadence on the due date; `completion` restarts it from
+  /// the day this instance was recorded.
+  String recurrenceAnchor;
+
+  /// The last date this series may spawn an instance; null means it never ends.
+  DateTime? recurrenceEnd;
+
+  /// The series was stopped: recording or skipping will not spawn another.
+  bool seriesStopped;
   DateTime? deferred;
   DateTime created;
   String? notes;

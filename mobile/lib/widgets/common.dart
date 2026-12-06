@@ -423,10 +423,16 @@ class FieldRow extends StatelessWidget {
 
 /// The dashed-outline "can't reach your server" card (`.errcard`).
 class ErrorCard extends StatelessWidget {
-  const ErrorCard({super.key, required this.onRetry, required this.onKeepWorking});
+  const ErrorCard({
+    super.key,
+    required this.onRetry,
+    required this.onKeepWorking,
+    this.body = 'It may be asleep. Everything you log stays on this phone and syncs when it’s back.',
+  });
 
   final VoidCallback onRetry;
   final VoidCallback onKeepWorking;
+  final String body;
 
   @override
   Widget build(BuildContext context) {
@@ -453,7 +459,7 @@ class ErrorCard extends StatelessWidget {
           Text('Can’t reach your server', style: logText(size: 19, weight: 700, letterSpacing: -.38, color: t.text)),
           const SizedBox(height: 8),
           Text(
-            'It may be asleep. Everything you log stays on this phone and syncs when it’s back.',
+            body,
             textAlign: TextAlign.center,
             style: logText(size: 13, height: 1.6, color: t.dim),
           ),
@@ -470,6 +476,71 @@ class ErrorCard extends StatelessWidget {
       ),
     );
   }
+}
+
+// -------------------------------------------------------------------- brand
+
+/// The DoneLog mark from the logo pack: an open checkbox, a check, and the
+/// blue "logged" dash underneath. Drawn so it stays crisp at any size and
+/// needs no SVG dependency.
+class LogMark extends StatelessWidget {
+  const LogMark({super.key, this.size = 24, this.ink, this.accent});
+
+  final double size;
+  final Color? ink;
+  final Color? accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = LogTokens.of(context);
+    return CustomPaint(
+      size: Size.square(size),
+      painter: _LogMarkPainter(ink: ink ?? t.text, accent: accent ?? t.accent),
+    );
+  }
+}
+
+class _LogMarkPainter extends CustomPainter {
+  _LogMarkPainter({required this.ink, required this.accent});
+
+  final Color ink;
+  final Color accent;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = size.width / 64;
+    final line = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..color = ink;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(9 * s, 9 * s, 46 * s, 46 * s),
+        Radius.circular(13 * s),
+      ),
+      line..strokeWidth = 5 * s,
+    );
+    canvas.drawPath(
+      Path()
+        ..moveTo(19 * s, 32 * s)
+        ..lineTo(28 * s, 41 * s)
+        ..lineTo(43 * s, 24 * s),
+      line..strokeWidth = 6.5 * s,
+    );
+    canvas.drawLine(
+      Offset(32 * s, 46 * s),
+      Offset(44 * s, 46 * s),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeWidth = 6.5 * s
+        ..color = accent,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_LogMarkPainter old) => old.ink != ink || old.accent != accent;
 }
 
 // ------------------------------------------------------------------- sheets
@@ -665,11 +736,10 @@ class ToastLayer extends StatelessWidget {
                             ),
                           ),
                           if (toast.undo != null)
-                            Positioned(
-                              left: 0,
-                              right: 0,
-                              bottom: 0,
-                              child: _UndoTimer(color: t.accent),
+                            Positioned.fill(
+                              child: IgnorePointer(
+                                child: _UndoBorder(color: t.accent, track: t.line2),
+                              ),
                             ),
                         ],
                       ),
@@ -684,12 +754,14 @@ class ToastLayer extends StatelessWidget {
   }
 }
 
-/// The five-second strip that drains along the bottom of an undo toast
-/// (`.toast.undo::after` + `@keyframes utimer`).
-class _UndoTimer extends StatelessWidget {
-  const _UndoTimer({required this.color});
+/// The five-second countdown drawn around the rim of an undo toast: the
+/// accent line runs clockwise from the top and is gone when the undo window
+/// closes.
+class _UndoBorder extends StatelessWidget {
+  const _UndoBorder({required this.color, required this.track});
 
   final Color color;
+  final Color track;
 
   @override
   Widget build(BuildContext context) {
@@ -697,16 +769,50 @@ class _UndoTimer extends StatelessWidget {
       tween: Tween(begin: 1, end: 0),
       duration: const Duration(seconds: 5),
       curve: Curves.linear,
-      builder: (context, v, _) => SizedBox(
-        height: 2,
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: FractionallySizedBox(
-            widthFactor: v.clamp(0, 1),
-            child: ColoredBox(color: color),
-          ),
-        ),
+      builder: (context, v, _) => CustomPaint(
+        size: Size.infinite,
+        painter: _UndoBorderPainter(progress: v, color: color, track: track),
       ),
     );
   }
+}
+
+class _UndoBorderPainter extends CustomPainter {
+  const _UndoBorderPainter({required this.progress, required this.color, required this.track});
+
+  final double progress;
+  final Color color;
+  final Color track;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 2 || size.height <= 2) return;
+    final rrect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(1, 1, size.width - 2, size.height - 2),
+      Radius.circular(size.height / 2),
+    );
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..color = track,
+    );
+    final path = Path()..addRRect(rrect);
+    final metric = path.computeMetrics().first;
+    final sweep = metric.length * progress.clamp(0.0, 1.0);
+    if (sweep <= 0) return;
+    canvas.drawPath(
+      metric.extractPath(0, sweep),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..strokeCap = StrokeCap.round
+        ..color = color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_UndoBorderPainter old) =>
+      old.progress != progress || old.color != color || old.track != track;
 }

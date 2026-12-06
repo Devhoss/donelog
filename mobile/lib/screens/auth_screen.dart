@@ -114,7 +114,7 @@ class _AuthScreenState extends State<AuthScreen> {
       ),
       const SizedBox(height: 10),
       Text(
-        'Tested before it is saved. Kept on this device only — change it later in Settings.',
+        'Tested before it is saved. Use https:// anywhere, or http:// for a private LAN address. Change it later in Settings.',
         style: logText(size: 12, color: t.faint, height: 1.55),
       ),
       const SizedBox(height: 16),
@@ -146,7 +146,7 @@ class _AuthScreenState extends State<AuthScreen> {
         enableSuggestions: false,
         textInputAction: TextInputAction.next,
         style: logText(size: 14, color: t.text),
-        decoration: _input(t, 'hossa'),
+        decoration: _input(t, 'you@example.com'),
       ),
       const SizedBox(height: 14),
       _Label('Password', t),

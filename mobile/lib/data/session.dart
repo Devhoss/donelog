@@ -133,7 +133,7 @@ class SessionController extends ChangeNotifier {
   Future<bool> connectServer(String raw) async {
     final normalized = normalizeServerUrl(raw);
     if (normalized == null) {
-      error = 'Enter the https:// address of your server.';
+      error = 'Enter the https:// address of your server, or its http:// LAN address.';
       notifyListeners();
       return false;
     }
@@ -142,6 +142,21 @@ class SessionController extends ChangeNotifier {
     notifyListeners();
     try {
       await ApiClient(baseUrl: normalized).health();
+      // The same self-hosted server answers under several addresses (Tailscale,
+      // LAN); keep the session when its token is still valid there.
+      final current = token;
+      if (current != null) {
+        try {
+          final account = await ApiClient(baseUrl: normalized, token: current).me();
+          serverUrl = normalized;
+          user = account;
+          status = SessionStatus.signedIn;
+          await _storage.write(StoredSession(serverUrl: normalized, token: current, user: account));
+          return true;
+        } catch (_) {
+          // A different server: fall through and ask for credentials.
+        }
+      }
       await _storage.write(StoredSession(serverUrl: normalized));
       serverUrl = normalized;
       token = null;
@@ -201,6 +216,26 @@ class SessionController extends ChangeNotifier {
       busy = false;
       notifyListeners();
     }
+  }
+
+  /// Replaces the cached account (a new avatar version, a timezone change).
+  Future<void> updateUser(ApiUser updated) async {
+    user = updated;
+    notifyListeners();
+    try {
+      await _storage.write(StoredSession(serverUrl: serverUrl, token: token, user: updated));
+    } catch (_) {
+      // The picture is still usable this session; the file is the cache.
+    }
+  }
+
+  /// Asks the server who this token belongs to, so another device's avatar
+  /// change is noticed on the next launch. Offline keeps the saved account.
+  Future<void> refreshUser() async {
+    if (token == null || serverUrl == null) return;
+    try {
+      await updateUser(await api.me());
+    } catch (_) {}
   }
 
   Future<void> signOut() async {

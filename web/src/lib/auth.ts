@@ -7,6 +7,8 @@ export interface User {
   email: string;
   username: string;
   timezone: string;
+  /** Version of the account's profile picture; absent when there is none. */
+  avatarHash?: string;
 }
 
 export function normalizeUser(raw: unknown): User | null {
@@ -15,11 +17,16 @@ export function normalizeUser(raw: unknown): User | null {
   const username = typeof r.username === 'string' ? r.username : '';
   const email = typeof r.email === 'string' ? r.email : '';
   if (!username && !email) return null;
+  // `avatar_hash` is the server's spelling; `avatarHash` is this type's, and a
+  // re-normalised user (the provider normalises again) must keep it.
+  const avatarHash =
+    typeof r.avatar_hash === 'string' ? r.avatar_hash : typeof r.avatarHash === 'string' ? r.avatarHash : '';
   return {
     id: typeof r.id === 'number' ? r.id : undefined,
     email,
     username: username || email,
     timezone: resolveTimezone(r.timezone),
+    ...(avatarHash ? { avatarHash } : {}),
   };
 }
 

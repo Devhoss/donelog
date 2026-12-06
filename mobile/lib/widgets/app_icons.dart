@@ -25,6 +25,7 @@ enum AppIconName {
   repeat,
   cloudOff,
   minus,
+  pin,
 }
 
 class AppIcon extends StatelessWidget {
@@ -137,6 +138,22 @@ class _IconPainter extends CustomPainter {
             paint,
           );
         }
+      case AppIconName.pin:
+        // A thumbtack: flat head, slanted needle — legible at 14px.
+        canvas.drawPath(
+          Path()
+            ..moveTo(9, 4)
+            ..lineTo(15, 4)
+            ..moveTo(10, 4)
+            ..lineTo(10, 10)
+            ..moveTo(14, 4)
+            ..lineTo(14, 10)
+            ..moveTo(7, 10)
+            ..lineTo(17, 10)
+            ..moveTo(12, 10)
+            ..lineTo(12, 20),
+          paint,
+        );
       case AppIconName.calendar:
         canvas.drawRRect(
           RRect.fromRectAndRadius(
@@ -405,49 +422,4 @@ class _RingPainter extends CustomPainter {
       old.progress != progress || old.value != value || old.dot != dot;
 }
 
-/// The drawer's footer sparkline, traced from the prototype's 200×50 path.
-class Sparkline extends StatelessWidget {
-  const Sparkline({super.key, required this.color, this.height = 46});
 
-  final Color color;
-  final double height;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: height,
-      width: double.infinity,
-      child: CustomPaint(painter: _SparkPainter(color)),
-    );
-  }
-}
-
-class _SparkPainter extends CustomPainter {
-  _SparkPainter(this.color);
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final sx = size.width / 200;
-    final sy = size.height / 50;
-    final spark = Path()
-      ..moveTo(2 * sx, 36 * sy)
-      ..cubicTo(16 * sx, 44 * sy, 22 * sx, 28 * sy, 36 * sx, 32 * sy)
-      ..cubicTo(50 * sx, 36 * sy, 54 * sx, 10 * sy, 70 * sx, 10 * sy)
-      ..cubicTo(86 * sx, 10 * sy, 90 * sx, 26 * sy, 108 * sx, 20 * sy)
-      ..cubicTo(126 * sx, 14 * sy, 130 * sx, 34 * sy, 148 * sx, 28 * sy)
-      ..cubicTo(166 * sx, 22 * sy, 178 * sx, 22 * sy, 200 * sx, 14 * sy);
-    canvas.drawPath(
-      spark,
-      Paint()
-        ..color = color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.4
-        ..strokeCap = StrokeCap.round,
-    );
-  }
-
-  @override
-  bool shouldRepaint(_SparkPainter old) => old.color != color;
-}

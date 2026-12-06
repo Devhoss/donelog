@@ -1,18 +1,25 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 
+import '../app_version.dart';
 import '../theme/app_theme.dart';
 import '../theme/tokens.dart';
+import '../util/consistency.dart';
+import '../util/month_series.dart';
 import 'app_icons.dart';
-
-enum SyncState { ok, offline, error }
+import 'avatar.dart';
+import 'common.dart';
+import 'consistency_chart.dart';
 
 enum MenuPane { calendar, views, tags }
 
 class MenuViewItem {
-  const MenuViewItem(this.label, this.count);
+  const MenuViewItem(this.label, this.count, {this.pinned = false});
 
   final String label;
   final int count;
+  final bool pinned;
 }
 
 class MenuTagItem {
@@ -23,39 +30,48 @@ class MenuTagItem {
   final int count;
 }
 
-/// The slide-in menu from the prototype (`aside.drawer`): 64px progress avatar
-/// with a themed gradient and a status dot, the greeting and name, three
-/// collapsible panes (Calendar / Views / Tags), Settings, and the sparkline
-/// footer. The screen slides over it — the menu itself only owns the left 74%,
-/// which is what the `padding-right: calc(26% + 6px)` in the mock reserves.
+/// The slide-in menu: one header row (44px avatar, then the greeting and the
+/// account name), three collapsible panes (Calendar / Views / Tags), Settings,
+/// the sparkline footer and a quiet version line. The screen slides over it —
+/// the menu itself only owns the left 74%, which is what the
+/// `padding-right: calc(26% + 6px)` in the mock reserves.
 class SideMenu extends StatelessWidget {
   const SideMenu({
     super.key,
     required this.userName,
     required this.greeting,
-    required this.progress,
-    required this.sync,
+    required this.initial,
     required this.monthLabel,
     required this.today,
     required this.daysInMonth,
     required this.firstWeekday,
     required this.markedDays,
+    required this.series,
+    required this.drawChart,
     required this.views,
     required this.tags,
     required this.openPane,
     required this.onTogglePane,
     required this.selectedView,
     required this.onSelectView,
+    required this.onTogglePin,
     required this.selectedTag,
     required this.onSelectTag,
+    required this.onSelectDay,
     required this.onSettings,
+    this.selectedDay,
+    this.avatarBytes,
     this.topInset = 0,
   });
 
   final String userName;
   final String greeting;
-  final double progress;
-  final SyncState sync;
+
+  /// The account's picture, already in memory: the drawer never waits on disk.
+  final Uint8List? avatarBytes;
+
+  /// Fallback for the circle when there is no picture.
+  final String initial;
   final String monthLabel;
   final int today;
   final int daysInMonth;
@@ -63,16 +79,29 @@ class SideMenu extends StatelessWidget {
   /// 0 = Sunday … 6 = Saturday, for the first of the month.
   final int firstWeekday;
   final Set<int> markedDays;
+
+  /// This month's recorded items, one bucket per day.
+  final MonthSeries series;
+
+  /// The drawer is open, so the footer graph may draw itself in once.
+  final bool drawChart;
   final List<MenuViewItem> views;
   final List<MenuTagItem> tags;
   final MenuPane? openPane;
   final ValueChanged<MenuPane> onTogglePane;
   final int? selectedView;
   final ValueChanged<int> onSelectView;
+  final ValueChanged<int> onTogglePin;
   final String? selectedTag;
   final ValueChanged<String> onSelectTag;
+  final ValueChanged<int> onSelectDay;
+  final int? selectedDay;
   final VoidCallback onSettings;
   final double topInset;
+
+  /// One left margin for the avatar, the menu icons, the sparkline and the
+  /// version line, so every edge in the drawer lines up.
+  static const double pad = 24;
 
   static const Color _white92 = Color(0xEBFFFFFF);
   static const Color _white80 = Color(0xCCFFFFFF);
@@ -90,26 +119,22 @@ class SideMenu extends StatelessWidget {
       child: Padding(
         padding: EdgeInsets.only(
           top: topInset + 26,
-          left: 24,
+          left: pad,
           // The screen covers the right 26% when open; keep the copy out from
           // under it, exactly like the mock's `calc(26% + 6px)`.
           right: width * .26 + 6,
-          bottom: 28,
+          bottom: 22,
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _Avatar(progress: progress, sync: sync, tokens: tokens),
-            const SizedBox(height: 16),
-            Text(greeting, style: logText(size: 13, color: _white60)),
-            const SizedBox(height: 2),
-            Text(
-              userName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: logText(size: 26, weight: 700, color: Colors.white, letterSpacing: -.52),
+            _Header(
+              avatarBytes: avatarBytes,
+              initial: initial,
+              greeting: greeting,
+              userName: userName,
             ),
-            const SizedBox(height: 22 - 4),
+            const SizedBox(height: 20),
             Expanded(
               child: SingleChildScrollView(
                 padding: EdgeInsets.zero,
@@ -131,6 +156,8 @@ class SideMenu extends StatelessWidget {
                         daysInMonth: daysInMonth,
                         firstWeekday: firstWeekday,
                         markedDays: markedDays,
+                        selectedDay: selectedDay,
+                        onSelectDay: onSelectDay,
                         tokens: tokens,
                       ),
                     ),
@@ -149,6 +176,8 @@ class SideMenu extends StatelessWidget {
                               label: views[i].label,
                               count: views[i].count,
                               selected: selectedView == i,
+                              pinned: views[i].pinned,
+                              onTogglePin: () => onTogglePin(i),
                               onTap: () => onSelectView(i),
                             ),
                         ],
@@ -185,10 +214,12 @@ class SideMenu extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 12),
-            Sparkline(color: tokens.accent),
+            ConsistencyChart(series: series, color: tokens.accent, play: drawChart),
             const SizedBox(height: 10),
             Text('This month', style: logText(size: 12, color: _white50)),
-            Text('Steady consistency', style: logText(size: 17, weight: 600, color: Colors.white)),
+            Text(consistencyLabel(series), style: logText(size: 17, weight: 600, color: Colors.white)),
+            const SizedBox(height: 18),
+            const _Colophon(),
           ],
         ),
       ),
@@ -196,52 +227,64 @@ class SideMenu extends StatelessWidget {
   }
 }
 
-class _Avatar extends StatelessWidget {
-  const _Avatar({required this.progress, required this.sync, required this.tokens});
+/// The avatar and the two-line identity block, vertically centred together.
+class _Header extends StatelessWidget {
+  const _Header({
+    required this.avatarBytes,
+    required this.initial,
+    required this.greeting,
+    required this.userName,
+  });
 
-  final double progress;
-  final SyncState sync;
-  final LogTokens tokens;
+  final Uint8List? avatarBytes;
+  final String initial;
+  final String greeting;
+  final String userName;
 
   @override
   Widget build(BuildContext context) {
-    final dot = switch (sync) {
-      SyncState.ok => tokens.ok,
-      SyncState.offline => tokens.warn,
-      SyncState.error => tokens.danger,
-    };
-    return SizedBox(
-      width: 64,
-      height: 64,
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          ProgressRing(
-            progress: progress,
-            track: const Color(0x28FFFFFF),
-            value: tokens.accent,
-            dot: dot,
-            dotBorder: const Color(0xFF0A1220),
-          ),
-          Positioned(
-            left: 7,
-            top: 7,
-            right: 7,
-            bottom: 7,
-            child: DecoratedBox(
-              decoration: BoxDecoration(shape: BoxShape.circle, gradient: tokens.avatarGradient),
-              child: Center(
-                child: AppIcon(
-                  AppIconName.check,
-                  size: 24,
-                  strokeWidth: 2.2,
-                  color: tokens.accentInk,
-                ),
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        LogAvatar(bytes: avatarBytes, initial: initial, size: 44),
+        const SizedBox(width: 13),
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(greeting, style: logText(size: 12.5, color: SideMenu._white60)),
+              const SizedBox(height: 1),
+              Text(
+                userName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: logText(size: 21, weight: 700, color: Colors.white, letterSpacing: -.4),
               ),
-            ),
+            ],
           ),
-        ],
-      ),
+        ),
+      ],
+    );
+  }
+}
+
+/// A quiet, non-tappable version line: the monochrome mark, the name and the
+/// build's version, all on the drawer's shared left margin.
+class _Colophon extends StatelessWidget {
+  const _Colophon();
+
+  @override
+  Widget build(BuildContext context) {
+    const ink = Color(0x59FFFFFF);
+    return Row(
+      children: [
+        const LogMark(size: 12, ink: ink, accent: ink),
+        const SizedBox(width: 7),
+        Text('DoneLog', style: logText(size: 11, color: SideMenu._white38, letterSpacing: .1)),
+        const Spacer(),
+        Text('v$doneLogVersion', style: logText(size: 10.5, mono: true, color: SideMenu._white38)),
+      ],
     );
   }
 }
@@ -320,6 +363,8 @@ class _MiniCalendar extends StatelessWidget {
     required this.daysInMonth,
     required this.firstWeekday,
     required this.markedDays,
+    required this.selectedDay,
+    required this.onSelectDay,
     required this.tokens,
   });
 
@@ -328,6 +373,8 @@ class _MiniCalendar extends StatelessWidget {
   final int daysInMonth;
   final int firstWeekday;
   final Set<int> markedDays;
+  final int? selectedDay;
+  final ValueChanged<int> onSelectDay;
   final LogTokens tokens;
 
   @override
@@ -350,7 +397,9 @@ class _MiniCalendar extends StatelessWidget {
                 child: _MiniDay(
                   day: cells[r * 7 + c],
                   isToday: cells[r * 7 + c] == today,
+                  selected: cells[r * 7 + c] != null && cells[r * 7 + c] == selectedDay,
                   marked: markedDays.contains(cells[r * 7 + c]),
+                  onTap: cells[r * 7 + c] == null ? null : () => onSelectDay(cells[r * 7 + c]!),
                   tokens: tokens,
                 ),
               ),
@@ -395,12 +444,16 @@ class _MiniDay extends StatelessWidget {
     required this.day,
     required this.isToday,
     required this.marked,
+    required this.selected,
     required this.tokens,
+    this.onTap,
   });
 
   final int? day;
   final bool isToday;
   final bool marked;
+  final bool selected;
+  final VoidCallback? onTap;
   final LogTokens tokens;
 
   @override
@@ -408,34 +461,38 @@ class _MiniDay extends StatelessWidget {
     if (day == null) return const SizedBox(height: 26);
     return Padding(
       padding: const EdgeInsets.all(1),
-      child: Container(
-        height: 26,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: isToday ? tokens.accent : Colors.transparent,
-          borderRadius: BorderRadius.circular(10),
-        ),
-        child: Stack(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          height: 26,
           alignment: Alignment.center,
-          children: [
-            Text(
-              '$day',
-              style: logText(
-                size: 11,
-                weight: isToday ? 700 : 400,
-                color: isToday ? Colors.white : SideMenu._white60,
-              ),
-            ),
-            if (marked && !isToday)
-              Positioned(
-                bottom: 1,
-                child: Container(
-                  width: 3,
-                  height: 3,
-                  decoration: BoxDecoration(color: tokens.accent, shape: BoxShape.circle),
+          decoration: BoxDecoration(
+            color: selected ? tokens.accent : (isToday ? tokens.accentWash : Colors.transparent),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Text(
+                '$day',
+                style: logText(
+                  size: 11,
+                  weight: isToday || selected ? 700 : 400,
+                  color: selected ? tokens.accentInk : (isToday ? tokens.accent : SideMenu._white60),
                 ),
               ),
-          ],
+              if (marked && !selected)
+                Positioned(
+                  bottom: 1,
+                  child: Container(
+                    width: 3,
+                    height: 3,
+                    decoration: BoxDecoration(color: tokens.accent, shape: BoxShape.circle),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -448,6 +505,8 @@ class _TagRow extends StatelessWidget {
     required this.count,
     required this.selected,
     required this.onTap,
+    this.pinned = false,
+    this.onTogglePin,
     this.color,
   });
 
@@ -455,10 +514,13 @@ class _TagRow extends StatelessWidget {
   final int count;
   final bool selected;
   final VoidCallback onTap;
+  final bool pinned;
+  final VoidCallback? onTogglePin;
   final Color? color;
 
   @override
   Widget build(BuildContext context) {
+    final tokens = LogTokens.of(context);
     return Semantics(
       button: true,
       selected: selected,
@@ -500,6 +562,28 @@ class _TagRow extends StatelessWidget {
                   ),
                 ),
               ),
+              if (onTogglePin != null)
+                Semantics(
+                  button: true,
+                  selected: pinned,
+                  label: pinned ? 'Unpin $label from quick add' : 'Pin $label to quick add',
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onTogglePin,
+                    child: SizedBox(
+                      width: 28,
+                      height: 28,
+                      child: Center(
+                        child: AppIcon(
+                          AppIconName.pin,
+                          size: 14,
+                          color: pinned ? tokens.accent : SideMenu._white38,
+                          strokeWidth: 1.8,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               Text('$count', style: logText(size: 11.5, mono: true, color: SideMenu._white50)),
             ],
           ),

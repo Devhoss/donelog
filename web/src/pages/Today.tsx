@@ -119,6 +119,7 @@ export function Today({
   onOpenTask,
   activeView = null,
   onViewChange,
+  pinnedViews = [],
   activeCat = null,
   onCatChange,
   daySel: daySelProp = null,
@@ -129,6 +130,8 @@ export function Today({
   onOpenTask?: (id: number) => void;
   activeView?: ViewKey | null;
   onViewChange?: (view: ViewKey | null) => void;
+  /** Sidebar Views pinned to the quick-add pills. */
+  pinnedViews?: ViewKey[];
   activeCat?: number | null;
   onCatChange?: (cat: number | null) => void;
   /** Selected day from the week strip, which lives above the composer. */
@@ -260,6 +263,18 @@ export function Today({
   return (
     <div>
       <div className="chiprow" role="tablist" aria-label="Scope">
+        {pinnedViews.map((k) => (
+          <button
+            key={`pin-${k}`}
+            className="chip"
+            aria-pressed={view === k}
+            onClick={() => setView(view === k ? null : k)}
+            title={`${VIEW_LABELS[k]} · pinned from the sidebar`}
+          >
+            {VIEW_LABELS[k]}
+            {view === k && <span className="x">×</span>}
+          </button>
+        ))}
         {SCOPES.map(([k, label]) => (
           <button
             key={k}
@@ -272,7 +287,7 @@ export function Today({
             {label} <span className="n">{scopeCount(k)}</span>
           </button>
         ))}
-        {view && (
+        {view && !pinnedViews.includes(view) && (
           <button className="chip" aria-pressed onClick={() => setView(null)} title={`Clear ${VIEW_LABELS[view]}`}>
             {VIEW_LABELS[view]} <span className="x">×</span>
           </button>

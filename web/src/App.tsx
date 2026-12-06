@@ -6,9 +6,11 @@ import { outboxCount } from './lib/db';
 import { lastSynced, startSync, syncNow } from './lib/sync';
 import { Login } from './components/Login';
 import { normalizeMe } from './lib/auth';
+import { useAvatarPhoto } from './lib/avatar';
 import { fmtUserDate, fmtUserTime, todayInZone } from './lib/timezone';
 import { fmtClock, useTimeFormat } from './lib/timefmt';
 import { useUser } from './lib/user';
+import { Mark, Wordmark } from './components/Brand';
 import { Capture } from './components/Capture';
 import { SearchPalette } from './components/SearchPalette';
 import { ExportModal, Toasts, useToasts } from './components/ExportModal';
@@ -30,6 +32,7 @@ import {
   IconBell, IconChevronDown, IconClock, IconExport, IconKeyboard, IconLedger, IconMenu,
   IconCalendar,
   IconLayers,
+  IconPin,
   IconReview, IconSearch, IconSettings, IconTag, IconToday, IconX,
 } from './components/icons';
 
@@ -49,6 +52,7 @@ const TITLES: Record<View, [string, string, string]> = {
 };
 
 const DOW = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+const VIEW_KEYS: ViewKey[] = ['next7', 'all', 'recurring', 'deferred', 'flagged'];
 const WDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -68,6 +72,7 @@ function greetingFor(now: Date, timezone: string): string {
 export function App() {
   const qc = useQueryClient();
   const { user, timezone, setUser, clearUser } = useUser();
+  const avatarSrc = useAvatarPhoto(user?.avatarHash);
   const { state: appearance } = useTheme();
   useTimeFormat(); // repaint when the 12h/24h preference changes
   const [authed, setAuthed] = useState<boolean | null>(null);
@@ -100,6 +105,12 @@ export function App() {
   const [tagsOpen, setTagsOpen] = usePersistedState('sidebar.tags', true, (v) => typeof v === 'boolean');
   const [activeView, setActiveView] = useState<ViewKey | null>(null);
   const [activeCat, setActiveCat] = useState<number | null>(null);
+  // Views pinned from the sidebar show up as pills above the Today list.
+  const [pinnedViews, setPinnedViews] = usePersistedState<ViewKey[]>(
+    'sidebar.pinnedViews',
+    [],
+    (v) => Array.isArray(v) && v.every((k) => VIEW_KEYS.includes(k as ViewKey)),
+  );
   const [daySel, setDaySel] = useState<string | null>(null);
   const [openTaskId, setOpenTaskId] = useState<number | null>(null);
   const [focusTask, setFocusTask] = useState<{ id: number; nonce: number } | null>(null);
@@ -522,8 +533,6 @@ export function App() {
         ? `synced ${lastSyncTime}`
         : 'synced';
 
-  const viewKeys: ViewKey[] = ['next7', 'all', 'recurring', 'deferred', 'flagged'];
-
   const nav = (v: View) => (
     <button
       key={v}
@@ -551,16 +560,23 @@ export function App() {
 
   const sideContent = (
     <>
+      <div className="sb-brand">
+        <Mark size={22} />
+        <Wordmark size={15} />
+      </div>
+
       <div className="sb-top">
         <div className="sb-av" aria-hidden="true">
           <svg className="ring" viewBox="0 0 46 46">
             <circle className="bg" cx="23" cy="23" r="20" />
             <circle className="fg" cx="23" cy="23" r="20" strokeDasharray={`${2 * Math.PI * 20}`} strokeDashoffset={`${2 * Math.PI * 20 * (1 - progress)}`} />
           </svg>
-          <span className="letter">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M5 12.5l4.5 4.5L19 7.5" />
-            </svg>
+          <span className={`letter${avatarSrc ? ' has-photo' : ''}`}>
+            {avatarSrc ? (
+              <img className="sb-photo" src={avatarSrc} alt="" />
+            ) : (
+              (user?.username ?? 'you').trim().slice(0, 1).toUpperCase()
+            )}
           </span>
           <i className={`sd ${syncTone}`} />
         </div>
@@ -586,8 +602,14 @@ export function App() {
             iso ? (
               <button
                 key={iso}
-                className={`${iso === today ? 'today' : ''}${calendar.dueDates.has(iso) ? ' has' : ''}`}
-                onClick={() => navigate('today')}
+                className={`${iso === today ? 'today' : ''}${(daySel ?? today) === iso ? ' sel' : ''}${calendar.dueDates.has(iso) ? ' has' : ''}`}
+                onClick={() => {
+                  setDaySel(iso === today ? null : iso);
+                  setActiveView(null);
+                  setActiveCat(null);
+                  navigate('today');
+                }}
+                aria-pressed={(daySel ?? today) === iso}
                 aria-label={iso}
               >
                 {Number(iso.slice(8))}
@@ -601,21 +623,35 @@ export function App() {
         <IconLayers /> Views <IconChevronDown className="chev" />
       </button>
       <div className="sb-pane" hidden={!viewsOpen}>
-        {viewKeys.map((k) => (
-          <button
-            key={k}
-            className={view === 'today' && activeView === k ? 'sel' : ''}
-            aria-pressed={view === 'today' && activeView === k}
-            onClick={() => {
-              setActiveView(k);
-              setActiveCat(null);
-              navigate('today');
-            }}
-          >
-            <span className="vic" aria-hidden="true" />
-            {VIEW_LABELS[k]}
-            <span className="n">{viewCounts[k]}</span>
-          </button>
+        {VIEW_KEYS.map((k) => (
+          <div className="sb-viewrow" key={k}>
+            <button
+              className={view === 'today' && activeView === k ? 'sel' : ''}
+              aria-pressed={view === 'today' && activeView === k}
+              onClick={() => {
+                setActiveView(k);
+                setActiveCat(null);
+                navigate('today');
+              }}
+            >
+              <span className="vic" aria-hidden="true" />
+              {VIEW_LABELS[k]}
+              <span className="n">{viewCounts[k]}</span>
+            </button>
+            <button
+              className={`sb-pin${pinnedViews.includes(k) ? ' on' : ''}`}
+              aria-pressed={pinnedViews.includes(k)}
+              aria-label={pinnedViews.includes(k) ? `Unpin ${VIEW_LABELS[k]} from quick add` : `Pin ${VIEW_LABELS[k]} to quick add`}
+              title={pinnedViews.includes(k) ? 'Unpin from quick add' : 'Pin to quick add'}
+              onClick={() =>
+                setPinnedViews((prev) =>
+                  prev.includes(k) ? prev.filter((item) => item !== k) : [...prev, k],
+                )
+              }
+            >
+              <IconPin />
+            </button>
+          </div>
         ))}
       </div>
 
@@ -684,7 +720,10 @@ export function App() {
                 </svg>
                 <span className="glyph"><IconMenu /></span>
               </button>
-              {view === 'today' ? <span className="kick date">{dateKicker(new Date(), timezone)}</span> : <span className="kick date" />}
+              {view === 'today' ? <span className="kick date">{dateKicker(daySel ? new Date(`${daySel}T12:00:00.000Z`) : new Date(), timezone)}</span> : <span className="kick date" />}
+              {view === 'today' && daySel && (
+                <button className="todaypill" onClick={() => setDaySel(null)} title="Back to today">Today</button>
+              )}
               <span className="spacer" />
               <button className={`syncpill ${syncTone}`} onClick={() => void refreshAll()} title="Sync status">
                 <i /><span>{syncText}</span>
@@ -732,6 +771,7 @@ export function App() {
                 onOpenTask={(id) => setOpenTaskId(id)}
                 activeView={activeView}
                 onViewChange={setActiveView}
+                pinnedViews={pinnedViews}
                 activeCat={activeCat}
                 onCatChange={setActiveCat}
                 daySel={daySel}
@@ -841,13 +881,9 @@ export function App() {
 
       <button className={menuOpen ? 'scrim on' : 'scrim'} aria-label="Close menu" onClick={() => setMenuOpen(false)} />
       <div className={menuOpen ? 'drawer on' : 'drawer'} aria-label="Menu">
-        <div style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
-          <span className="mono" style={{ fontSize: 10, letterSpacing: '.2em', textTransform: 'uppercase', color: 'rgba(255,255,255,.5)' }}>DoneLog</span>
-          <span style={{ flex: 1 }} />
-          <button className="icon-btn" aria-label="Close menu" style={{ color: '#fff' }} onClick={() => setMenuOpen(false)}>
-            <IconX />
-          </button>
-        </div>
+        <button className="drawer-x icon-btn" aria-label="Close menu" style={{ color: '#fff' }} onClick={() => setMenuOpen(false)}>
+          <IconX />
+        </button>
         {sideContent}
       </div>
 

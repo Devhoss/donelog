@@ -15,15 +15,20 @@ type User struct {
 	Email    string `json:"email"`
 	Username string `json:"username"`
 	Timezone string `json:"timezone"`
+	// AvatarHash is the version of the uploaded profile picture, empty when
+	// the account has none. Clients cache the image under this key.
+	AvatarHash string `json:"avatar_hash,omitempty"`
 }
 
 func scanUser(row interface{ Scan(dest ...any) error }) (User, string, error) {
 	var u User
 	var hash string
-	err := row.Scan(&u.ID, &u.Email, &u.Username, &hash, &u.Timezone)
+	var avatar sql.NullString
+	err := row.Scan(&u.ID, &u.Email, &u.Username, &hash, &u.Timezone, &avatar)
 	if err != nil {
 		return u, "", err
 	}
+	u.AvatarHash = avatar.String
 	return u, hash, nil
 }
 
@@ -63,7 +68,7 @@ func (s *Store) CreateUser(email, username, passwordHash string) (User, error) {
 }
 
 func (s *Store) GetUserByID(id int64) (User, error) {
-	row := s.DB.QueryRow(`SELECT id,email,username,password_hash,timezone FROM users WHERE id=?`, id)
+	row := s.DB.QueryRow(`SELECT id,email,username,password_hash,timezone,avatar_hash FROM users WHERE id=?`, id)
 	u, _, err := scanUser(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
@@ -72,7 +77,7 @@ func (s *Store) GetUserByID(id int64) (User, error) {
 }
 
 func (s *Store) GetUserByIdentifier(identifier string) (User, string, error) {
-	row := s.DB.QueryRow(`SELECT id,email,username,password_hash,timezone FROM users WHERE email=? COLLATE NOCASE OR username=? COLLATE NOCASE LIMIT 1`, identifier, identifier)
+	row := s.DB.QueryRow(`SELECT id,email,username,password_hash,timezone,avatar_hash FROM users WHERE email=? COLLATE NOCASE OR username=? COLLATE NOCASE LIMIT 1`, identifier, identifier)
 	u, hash, err := scanUser(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, "", ErrNotFound

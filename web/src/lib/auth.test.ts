@@ -44,6 +44,13 @@ describe('normalizeMe + timezone fallback', () => {
   it('falls back on invalid timezone string', () => {
     expect(normalizeMe({ user: { username: 'alice', timezone: 'Mars/Olympus' } })?.timezone).toBe('UTC');
   });
+  it('keeps the avatar version but leaves it absent without a picture', () => {
+    expect(normalizeUser({ username: 'alice', avatar_hash: 'abc123' })?.avatarHash).toBe('abc123');
+    expect(normalizeUser({ username: 'alice' })).not.toHaveProperty('avatarHash');
+    expect(normalizeUser({ username: 'alice', avatar_hash: '' })).not.toHaveProperty('avatarHash');
+    // The provider normalises again; a normalised user must survive the trip.
+    expect(normalizeUser(normalizeUser({ username: 'alice', avatar_hash: 'abc123' }))?.avatarHash).toBe('abc123');
+  });
   it('returns null on empty payloads', () => {
     expect(normalizeMe(null)).toBeNull();
     expect(normalizeMe({})).toBeNull();

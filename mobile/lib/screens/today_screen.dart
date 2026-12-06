@@ -55,7 +55,8 @@ class _TodayScreenState extends State<TodayScreen> {
       color: t.accent,
       backgroundColor: t.bg2,
       onRefresh: () async {
-        await Future<void>.delayed(const Duration(milliseconds: 950));
+        await store.refresh();
+        if (store.loadError) return;
         store.showToast(store.offline ? 'Queued 3 · will sync' : 'Synced just now', warn: store.offline);
       },
       child: ListView(
@@ -165,12 +166,21 @@ class _TodayScreenState extends State<TodayScreen> {
           _ScopeChips(store: store),
           if (store.loadError)
             ErrorCard(
+              body: store.isRemote
+                  ? (store.loadErrorText ??
+                      'Your ledger lives on the server, not on this phone. Check the address in Settings and that you are on the same network or Tailscale.')
+                  : 'It may be asleep. Everything you log stays on this phone and syncs when it’s back.',
               onRetry: store.retryLoad,
               onKeepWorking: () {
                 store.setLoadError(false);
                 store.setOffline(true);
                 store.showToast('Offline · changes queued', warn: true);
               },
+            )
+          else if (store.loading)
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 48, 16, 0),
+              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
             )
           else if (groups.isEmpty && store.day == null && store.todayDone == 0)
             const EmptyState(title: EmptyCopy.quietLedgerTitle, body: EmptyCopy.quietLedgerBody)
@@ -471,6 +481,10 @@ class _ScopeChips extends StatelessWidget {
     final counts = store.scopeCounts();
     final cat = store.catOf(store.catFilter);
     final view = store.view;
+    final pinned = [
+      for (final candidate in SavedView.values)
+        if (store.isPinned(candidate) && candidate != view) candidate,
+    ];
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -481,6 +495,15 @@ class _ScopeChips extends StatelessWidget {
               label: '${view.label} ✕',
               selected: true,
               onTap: () => store.setView(null),
+            ),
+            const SizedBox(width: 7),
+          ],
+          // Views pinned in the side menu sit here as one-tap filters.
+          for (final pin in pinned) ...[
+            LogChip(
+              label: pin.label,
+              selected: view == pin,
+              onTap: () => store.setView(view == pin ? null : pin),
             ),
             const SizedBox(width: 7),
           ],

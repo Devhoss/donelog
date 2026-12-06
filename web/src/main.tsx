@@ -37,7 +37,9 @@ async function boot() {
   await initNativeApi();
   // The service worker must never register inside the Capacitor WebView: a
   // cached app shell from a previous install otherwise masks the real bundle.
-  if (!isNative()) {
+  // Only a built app gets a service worker: registering one from the dev server
+  // leaves a cached shell on the origin that masks every later change.
+  if (!isNative() && import.meta.env.PROD) {
     const { registerSW } = await import('virtual:pwa-register');
     registerSW({ immediate: true });
   }

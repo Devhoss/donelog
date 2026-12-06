@@ -254,7 +254,7 @@ class _ReviewScreenState extends State<ReviewScreen> with SingleTickerProviderSt
               children: [
                 const SizedBox(height: 16),
                 SizedBox(
-                  height: 120,
+                  height: 132,
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [

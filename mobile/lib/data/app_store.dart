@@ -4,9 +4,13 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme/tokens.dart';
 import '../util/dates.dart';
+import 'api_client.dart';
 import 'capture_parse.dart';
 import 'demo_data.dart';
 import 'models.dart';
+import 'remote_ledger.dart';
+import 'ui_prefs.dart';
+import '../services/local_reminders.dart';
 
 class ToastMessage {
   ToastMessage({required this.id, required this.text, this.warn = false, this.undo});
@@ -48,6 +52,7 @@ class AppStore extends ChangeNotifier {
 
   bool offline = false;
   bool loadError = false;
+  String? loadErrorText;
   bool emptyToday = false;
 
   Scope scope = Scope.due;
@@ -68,10 +73,15 @@ class AppStore extends ChangeNotifier {
 
   bool reminders = true;
   bool digest = true;
+  String digestTime = '08:30';
+  bool phoneReminders = true;
+  String timezone = 'UTC';
   String timeFormat = '24-hour';
   String weekStart = 'Monday';
   int? defaultCat;
   bool telegramConnected = false;
+  String telegramBot = '';
+  String telegramChat = '';
   int queued = 0;
   late String syncedAt;
 
@@ -80,10 +90,250 @@ class AppStore extends ChangeNotifier {
   late List<LedgerEntry> ledger;
   late Map<int, List<ActivityEvent>> activity;
   int _nextId = 100;
+  int _pendingId = 0;
+
+  /// When set, every read and write goes through the server instead of the
+  /// demo engine below.
+  RemoteLedger? _remote;
+  bool loading = false;
+  final Map<int, Timer> _catTimers = {};
+
+  /// Pinned sidebar Views, shown as pills under the quick-add box.
+  final UiPrefs _uiPrefs = UiPrefs();
+  Set<SavedView> get pinnedViews => _uiPrefs.pinnedViews;
+
+  /// The server's live feed: another device writes, this phone re-reads.
+  StreamSubscription<void>? _liveSub;
+  Timer? _liveTimer;
+  int _liveRetries = 0;
+  bool _liveWanted = false;
+
+  bool get isRemote => _remote != null;
 
   final List<ToastMessage> toasts = [];
   int _toastId = 0;
   final Map<int, Timer> _toastTimers = {};
+
+  // ---------------------------------------------------------------- remote
+
+  /// Switch this store from the demo dataset to the signed-in user's server
+  /// ledger and read it once.
+  Future<void> attachRemote(RemoteLedger remote) async {
+    _remote = remote;
+    _liveWanted = true;
+    await _uiPrefs.load();
+    _pendingId = 0;
+    cats = [];
+    tasks = [];
+    ledger = [];
+    activity = {};
+    queued = 0;
+    offline = false;
+    emptyToday = false;
+    loadError = false;
+    loadErrorText = null;
+    loading = true;
+    catFilter = null;
+    view = null;
+    day = null;
+    notifyListeners();
+    await loadRemote();
+    _startLive();
+  }
+
+  /// Drop the server ledger on sign-out; the next account reads its own.
+  void detachRemote() {
+    _liveWanted = false;
+    _stopLive();
+    _remote = null;
+    for (final timer in _catTimers.values) {
+      timer.cancel();
+    }
+    _catTimers.clear();
+    unawaited(LocalReminders.sync(const [], enabled: false));
+    cats = [];
+    tasks = [];
+    ledger = [];
+    activity = {};
+    loading = false;
+    loadError = false;
+    loadErrorText = null;
+    queued = 0;
+    notifyListeners();
+  }
+
+  /// Repaint after the detail sheet edits a task in place, and save it.
+  void saveTask(Task task) {
+    notifyListeners();
+    final remote = _remote;
+    if (remote != null) _runRemote((r) => r.patchTask(task));
+  }
+
+  /// Read the whole ledger again: pull-to-refresh and after every write.
+  Future<void> refresh() async {
+    if (_remote == null) {
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      return;
+    }
+    await loadRemote();
+  }
+
+  Future<void> loadRemote({bool silent = false}) async {
+    final remote = _remote;
+    if (remote == null) return;
+    try {
+      final snapshot = await remote.load();
+      cats = snapshot.categories;
+      tasks = snapshot.tasks;
+      ledger = snapshot.ledger;
+      activity = {};
+      _applySettings(snapshot.settings);
+      timezone = snapshot.user.timezone;
+      unawaited(LocalReminders.sync(tasks, enabled: phoneReminders));
+      loadError = false;
+      loadErrorText = null;
+      offline = false;
+      queued = 0;
+      syncedAt = timeOf(DateTime.now());
+    } on ApiException catch (e) {
+      loadError = true;
+      loadErrorText = e.message;
+      if (!silent) showToast(e.message, warn: true);
+    } catch (_) {
+      loadError = true;
+      loadErrorText = 'Could not load your ledger.';
+      if (!silent) showToast('Could not load your ledger.', warn: true);
+    } finally {
+      loading = false;
+      notifyListeners();
+    }
+  }
+
+  // ------------------------------------------------------------ live sync
+
+  void _startLive() {
+    _stopLive();
+    final remote = _remote;
+    if (remote == null || !_liveWanted) return;
+    _liveSub = remote.events().listen(
+      (_) => _scheduleLiveRefresh(),
+      onError: (_) => _retryLive(),
+      onDone: _retryLive,
+      cancelOnError: true,
+    );
+  }
+
+  /// Coalesce bursts: one write can arrive with several frames.
+  void _scheduleLiveRefresh() {
+    _liveRetries = 0;
+    _liveTimer?.cancel();
+    _liveTimer = Timer(const Duration(milliseconds: 250), () {
+      if (_remote == null) return;
+      unawaited(loadRemote(silent: true));
+    });
+  }
+
+  /// The feed drops on sleep, network changes and server restarts; reconnect
+  /// with a short backoff instead of giving up.
+  void _retryLive() {
+    if (!_liveWanted || _remote == null) return;
+    _liveRetries = (_liveRetries + 1).clamp(1, 5);
+    _liveTimer?.cancel();
+    _liveTimer = Timer(Duration(seconds: 1 << _liveRetries), _startLive);
+  }
+
+  void _stopLive() {
+    _liveSub?.cancel();
+    _liveSub = null;
+    _liveTimer?.cancel();
+    _liveTimer = null;
+  }
+
+  bool isPinned(SavedView view) => _uiPrefs.pinnedViews.contains(view);
+
+  /// The drawer section the user last opened, remembered across launches.
+  String? get openPaneKey => _uiPrefs.openPane;
+
+  void toggleOpenPane(String key) {
+    _uiPrefs.openPane = _uiPrefs.openPane == key ? null : key;
+    notifyListeners();
+    unawaited(_uiPrefs.save());
+  }
+
+  void togglePinnedView(SavedView view) {
+    if (!_uiPrefs.pinnedViews.remove(view)) _uiPrefs.pinnedViews.add(view);
+    notifyListeners();
+    unawaited(_uiPrefs.save());
+  }
+
+  /// The current month's ledger as Markdown, straight from the server.
+  Future<String?> exportMarkdown() async {
+    final remote = _remote;
+    if (remote == null) {
+      showToast('Export lives on the server');
+      return null;
+    }
+    try {
+      return await remote.exportMarkdown(monthKey(today));
+    } on ApiException catch (e) {
+      showToast(e.message, warn: true);
+      return null;
+    } catch (_) {
+      showToast('Export failed · the server did not answer', warn: true);
+      return null;
+    }
+  }
+
+  void _applySettings(RemoteSettings s) {
+    if (s.theme != null) theme = s.theme!;
+    if (s.accent != null) accent = s.accent!;
+    if (s.style != null) style = s.style!;
+    digest = s.digest;
+    digestTime = s.digestTime;
+    reminders = s.reminders;
+    phoneReminders = s.phoneReminders;
+    timeFormat = s.timeFormat;
+    weekStart = s.weekStart;
+    defaultCat = s.defaultCat;
+    telegramConnected = s.tgConnected;
+    telegramBot = s.tgBot;
+    telegramChat = s.tgChat;
+  }
+
+  /// Run a write against the server, then show what the server now holds.
+  /// Failures keep the server as the source of truth rather than leaving an
+  /// optimistic row that was never saved.
+  void _runRemote(Future<void> Function(RemoteLedger remote) action, {String? failure}) {
+    final remote = _remote;
+    if (remote == null) return;
+    unawaited(() async {
+      try {
+        await action(remote);
+      } on ApiException catch (e) {
+        showToast(e.message, warn: true);
+      } catch (_) {
+        showToast(failure ?? 'Not saved · the server did not answer', warn: true);
+      }
+      await loadRemote();
+    }());
+  }
+
+  Future<void> _putSettings(Map<String, Object?> patch) async {
+    final remote = _remote;
+    if (remote == null) return;
+    try {
+      await remote.saveSettings(patch);
+    } on ApiException catch (e) {
+      showToast(e.message, warn: true);
+    } catch (_) {
+      showToast('Settings not saved · the server did not answer', warn: true);
+    }
+  }
+
+  void _pushSetting(String key, Object? value) {
+    if (_remote == null) return;
+    unawaited(_putSettings({key: value}));
+  }
 
   // ---------------------------------------------------------------- lookup
 
@@ -236,6 +486,16 @@ class AppStore extends ChangeNotifier {
   void complete(int id) {
     final task = taskOf(id);
     if (task == null) return;
+    if (_remote != null) {
+      tasks.removeWhere((t) => t.id == id);
+      showToast(
+        'Recorded · the ledger keeps it',
+        undo: () => _runRemote((r) => r.reopen(id)),
+      );
+      notifyListeners();
+      _runRemote((r) => r.complete(id));
+      return;
+    }
     final snapshot = Task(
       id: task.id,
       title: task.title,
@@ -245,7 +505,11 @@ class AppStore extends ChangeNotifier {
       due: task.due,
       time: task.time,
       remind: task.remind,
+      reminderOffsetDays: task.reminderOffsetDays,
       rec: task.rec,
+      recurrenceAnchor: task.recurrenceAnchor,
+      recurrenceEnd: task.recurrenceEnd,
+      seriesStopped: task.seriesStopped,
       deferred: task.deferred,
       created: task.created,
       notes: task.notes,
@@ -278,6 +542,16 @@ class AppStore extends ChangeNotifier {
   void defer(int id, DateTime until) {
     final task = taskOf(id);
     if (task == null) return;
+    if (_remote != null) {
+      task
+        ..status = TaskStatus.deferred
+        ..deferred = until
+        ..due = until;
+      showToast('Deferred → ${fmtDay(until)}');
+      notifyListeners();
+      _runRemote((r) => r.defer(id, until));
+      return;
+    }
     final prevStatus = task.status;
     final prevDeferred = task.deferred;
     final prevDue = task.due;
@@ -300,6 +574,18 @@ class AppStore extends ChangeNotifier {
   void abandon(int id, String reason, {bool addToLedger = true}) {
     final task = taskOf(id);
     if (task == null) return;
+    if (_remote != null) {
+      final kept = reason.trim();
+      if (kept.isEmpty) {
+        showToast('A reason keeps the record honest.', warn: true);
+        return;
+      }
+      tasks.removeWhere((t) => t.id == id);
+      showToast('Kept with a reason');
+      notifyListeners();
+      _runRemote((r) => r.abandon(id, kept));
+      return;
+    }
     tasks.removeWhere((t) => t.id == id);
     if (addToLedger) {
       ledger.insert(
@@ -323,6 +609,13 @@ class AppStore extends ChangeNotifier {
   void reopen(int entryId) {
     final entry = ledger.where((r) => r.id == entryId).firstOrNull;
     if (entry == null) return;
+    if (_remote != null) {
+      ledger.removeWhere((r) => r.id == entryId);
+      showToast('Reopened · back on today');
+      notifyListeners();
+      _runRemote((r) => r.reopen(entryId));
+      return;
+    }
     ledger.removeWhere((r) => r.id == entryId);
     tasks.add(Task(
       id: _nextId++,
@@ -350,6 +643,8 @@ class AppStore extends ChangeNotifier {
     if (next.isEmpty) return;
     task.title = next;
     notifyListeners();
+    final remote = _remote;
+    if (remote != null) _runRemote((r) => r.rename(task.id, next));
   }
 
   void flag(int id) {
@@ -359,6 +654,43 @@ class AppStore extends ChangeNotifier {
     _logActivity(id, ActivityEvent(task.flag ? 'flagged' : 'unflagged', 'just now'));
     showToast(task.flag ? 'Flagged' : 'Flag removed');
     notifyListeners();
+    final remote = _remote;
+    if (remote != null) _runRemote((r) => r.flag(id, task.flag));
+  }
+
+  /// Skip this occurrence of a repeating task; the series continues.
+  void skip(int id) {
+    final task = taskOf(id);
+    if (task == null) return;
+    if (_remote == null) {
+      tasks.removeWhere((t) => t.id == id);
+      showToast('Skipped · series continues');
+      notifyListeners();
+      return;
+    }
+    tasks.removeWhere((t) => t.id == id);
+    showToast('Skipped · series continues');
+    notifyListeners();
+    _runRemote((r) => r.skip(id));
+  }
+
+  /// Stop the series: recording or skipping this instance spawns nothing more.
+  void stopSeries(int id) {
+    final task = taskOf(id);
+    if (task == null) return;
+    task.seriesStopped = true;
+    showToast('Series stopped');
+    notifyListeners();
+    _runRemote((r) => r.stopSeries(id));
+  }
+
+  void resumeSeries(int id) {
+    final task = taskOf(id);
+    if (task == null) return;
+    task.seriesStopped = false;
+    showToast('Series resumed');
+    notifyListeners();
+    _runRemote((r) => r.resumeSeries(id));
   }
 
   void addTask({
@@ -370,6 +702,35 @@ class AppStore extends ChangeNotifier {
     bool remind = false,
     Recurrence rec = Recurrence.none,
   }) {
+    // "Remind me by default" is the account's own default for new tasks.
+    final reminder = remind || reminders;
+    final remote = _remote;
+    if (remote != null) {
+      tasks.add(Task(
+        id: --_pendingId,
+        title: title,
+        status: TaskStatus.open,
+        cat: cat,
+        due: due,
+        time: time,
+        flag: flag,
+        remind: reminder,
+        rec: rec,
+        created: today,
+      ));
+      showToast('Saving…');
+      notifyListeners();
+      _runRemote((r) => r.create(
+            title: title,
+            cat: cat,
+            due: due,
+            time: time,
+            flag: flag,
+            remind: reminder,
+            rec: rec,
+          ));
+      return;
+    }
     tasks.add(Task(
       id: _nextId++,
       title: title,
@@ -378,7 +739,7 @@ class AppStore extends ChangeNotifier {
       due: due,
       time: time,
       flag: flag,
-      remind: remind,
+      remind: reminder,
       rec: rec,
       created: today,
     ));
@@ -391,7 +752,10 @@ class AppStore extends ChangeNotifier {
   void logCapture(String text, {bool forceFlag = false, bool forceRemind = false}) {
     final parsed = parseCapture(text);
     if (parsed.isEmpty) return;
-    final category = categoryFor(cats, parsed.categoryName);
+    final category = categoryFor(
+      cats.where((c) => !c.archived).toList(),
+      parsed.categoryName,
+    );
     addTask(
       title: parsed.title,
       cat: category?.id,
@@ -434,6 +798,11 @@ class AppStore extends ChangeNotifier {
   /// Drop this phone's copy and re-read the demo dataset. The ledger on the
   /// server is untouched; anything still queued here is discarded.
   void resetLocalData() {
+    if (_remote != null) {
+      unawaited(loadRemote());
+      showToast('Reading your ledger again');
+      return;
+    }
     cats = demoCategories();
     tasks = demoTasks(today);
     ledger = demoLedger(today);
@@ -464,13 +833,21 @@ class AppStore extends ChangeNotifier {
 
   void setLoadError(bool value) {
     loadError = value;
+    if (!value) loadErrorText = null;
     notifyListeners();
   }
 
   void retryLoad() {
     loadError = false;
-    showToast('Back online');
     notifyListeners();
+    if (_remote != null) {
+      unawaited(loadRemote().then((_) {
+        if (!loadError) showToast('Back online');
+        if (_liveSub == null) _startLive();
+      }));
+      return;
+    }
+    showToast('Back online');
   }
 
   void setLedgerKind(LedgerKind kind) {
@@ -504,46 +881,135 @@ class AppStore extends ChangeNotifier {
     theme = t;
     showToast('Theme · ${switch (t) { LogThemeName.ink => 'Ink', LogThemeName.paper => 'Paper', LogThemeName.charcoal => 'Charcoal' }}');
     notifyListeners();
+    _pushSetting('theme', t == LogThemeName.ink ? 'near-black' : t.name);
   }
 
   void setAccent(LogAccent a) {
     accent = a;
     showToast('Accent · ${accentTable[a]!.label}');
     notifyListeners();
+    _pushSetting('accent', a.name);
   }
 
   void setStyle(TaskStyle s) {
     style = s;
     showToast('Task style · ${s == TaskStyle.ring ? 'Ring' : 'Wash'}');
     notifyListeners();
+    _pushSetting('row_style', s.key);
   }
 
   void setReminders(bool v) {
     reminders = v;
     notifyListeners();
+    _pushSetting('remind_default', v);
   }
 
   void setDigest(bool v) {
     digest = v;
     notifyListeners();
+    _pushSetting('digest_on', v);
+  }
+
+  void setDigestTime(String value) {
+    digestTime = value;
+    notifyListeners();
+    _pushSetting('digest_time', value);
+  }
+
+  /// Local alarms on this phone, independent of the Telegram digest.
+  void setPhoneReminders(bool value) {
+    phoneReminders = value;
+    notifyListeners();
+    _pushSetting('phone_reminders', value);
+    unawaited(LocalReminders.sync(tasks, enabled: value));
+  }
+
+  void setTimezone(String value) {
+    timezone = value;
+    notifyListeners();
+    _runRemote((r) => r.setTimezone(value));
+  }
+
+  Future<bool> addCategory(String name, Color color) async {
+    final remote = _remote;
+    if (remote == null) {
+      if (cats.any((c) => c.name.toLowerCase() == name.trim().toLowerCase())) return false;
+      cats = [...cats, Category(id: _nextId++, name: name.trim(), color: color)];
+      notifyListeners();
+      return true;
+    }
+    try {
+      await remote.addCategory(name.trim(), color);
+      await loadRemote();
+      showToast('Category · ${name.trim()}');
+      return true;
+    } on ApiException catch (e) {
+      showToast(e.message, warn: true);
+      return false;
+    } catch (_) {
+      showToast('Category not saved', warn: true);
+      return false;
+    }
+  }
+
+  void archiveCategory(int id) {
+    _runRemote((r) => r.archiveCategory(id), failure: 'Category not archived');
+  }
+
+  void restoreCategory(int id) {
+    _runRemote((r) => r.restoreCategory(id), failure: 'Category not restored');
+  }
+
+  Future<bool> connectTelegram(String token, String chatId) async {
+    final remote = _remote;
+    if (remote == null) return false;
+    try {
+      await remote.telegramConnect(token, chatId);
+      await loadRemote();
+      showToast('Telegram connected · test sent');
+      return true;
+    } on ApiException catch (e) {
+      showToast(e.message, warn: true);
+      return false;
+    } catch (_) {
+      showToast('Telegram connect failed', warn: true);
+      return false;
+    }
+  }
+
+  Future<void> disconnectTelegram() async {
+    final remote = _remote;
+    if (remote == null) return;
+    try {
+      await remote.telegramDisconnect();
+      await loadRemote();
+      showToast('Telegram disconnected');
+    } on ApiException catch (e) {
+      showToast(e.message, warn: true);
+    } catch (_) {
+      showToast('Telegram not disconnected', warn: true);
+    }
   }
 
   void setTimeFormat(String v) {
     timeFormat = v;
     showToast('Time format · $v');
     notifyListeners();
+    _pushSetting('time_format', v == '12-hour' ? '12h' : '24h');
   }
 
   void setWeekStart(String v) {
     weekStart = v;
     showToast('Week starts on $v');
     notifyListeners();
+    _pushSetting('week_start', v.toLowerCase());
   }
 
   void setDefaultCategory(int? id) {
     defaultCat = id;
     showToast('Default category · ${catOf(id)?.name ?? 'none'}');
     notifyListeners();
+    _pushSetting('default_category_id', id);
   }
 
   void renameCategory(int id, String name) {
@@ -551,6 +1017,13 @@ class AppStore extends ChangeNotifier {
     if (c == null || name.trim().isEmpty) return;
     c.name = name.trim();
     notifyListeners();
+    final remote = _remote;
+    if (remote == null) return;
+    // Renaming happens per keystroke; save once the typing settles.
+    _catTimers[id]?.cancel();
+    _catTimers[id] = Timer(const Duration(milliseconds: 700), () {
+      _runRemote((r) => r.renameCategory(id, c.name));
+    });
   }
 
   void recolorCategory(int id, Color color) {
@@ -558,6 +1031,8 @@ class AppStore extends ChangeNotifier {
     if (c == null) return;
     c.color = color;
     notifyListeners();
+    final remote = _remote;
+    if (remote != null) _runRemote((r) => r.recolorCategory(id, color));
   }
 
   // ----------------------------------------------------------------- ledger
@@ -781,7 +1256,11 @@ class AppStore extends ChangeNotifier {
 
   @override
   void dispose() {
+    _stopLive();
     for (final timer in _toastTimers.values) {
+      timer.cancel();
+    }
+    for (final timer in _catTimers.values) {
       timer.cancel();
     }
     super.dispose();
