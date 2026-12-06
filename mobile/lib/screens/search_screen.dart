@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../data/app_store.dart';
-import '../data/demo_data.dart';
+import '../data/demo_data.dart' show EmptyCopy;
 import '../data/models.dart';
 import '../theme/app_theme.dart';
 import '../theme/tokens.dart';
@@ -42,6 +42,11 @@ class _SearchScreen extends StatefulWidget {
 class _SearchScreenState extends State<_SearchScreen> {
   late final TextEditingController _controller = TextEditingController();
 
+  /// The same presets the web palette offers: one flag chip and the account's
+  /// categories, not canned search words.
+  bool _flagged = false;
+  int? _cat;
+
   @override
   void dispose() {
     _controller.dispose();
@@ -53,8 +58,8 @@ class _SearchScreenState extends State<_SearchScreen> {
     final t = LogTokens.of(context);
     final store = widget.store;
     final query = _controller.text;
-    final open = store.searchOpen(query);
-    final closed = store.searchClosed(query);
+    final open = store.searchOpen(query, cat: _cat, flagged: _flagged);
+    final closed = store.searchClosed(query, cat: _cat, flagged: _flagged);
     final topInset = MediaQuery.paddingOf(context).top;
 
     return Material(
@@ -103,13 +108,17 @@ class _SearchScreenState extends State<_SearchScreen> {
                   spacing: 7,
                   runSpacing: 7,
                   children: [
-                    for (final recent in demoRecents)
+                    LogChip(
+                      label: 'flagged',
+                      selected: _flagged,
+                      onTap: () => setState(() => _flagged = !_flagged),
+                    ),
+                    for (final cat in store.cats.where((c) => !c.archived))
                       LogChip(
-                        label: recent,
-                        onTap: () {
-                          _controller.text = recent;
-                          setState(() {});
-                        },
+                        label: '#${cat.name}',
+                        dot: cat.color,
+                        selected: _cat == cat.id,
+                        onTap: () => setState(() => _cat = _cat == cat.id ? null : cat.id),
                       ),
                   ],
                 ),
@@ -151,9 +160,11 @@ class _SearchScreenState extends State<_SearchScreen> {
                   ),
                 ],
                 if (open.isEmpty && closed.isEmpty)
-                  const EmptyState(
+                  EmptyState(
                     title: EmptyCopy.noMatchesTitle,
-                    body: 'Try a shorter word, or a tag like #Money.',
+                    body: _cat != null || _flagged
+                        ? 'No match for this preset. Clear it to search the rest of the ledger.'
+                        : 'Try a shorter word, a category name, or a note.',
                     compact: true,
                   ),
               ],

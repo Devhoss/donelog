@@ -111,8 +111,10 @@ class RemoteLedger {
         'recurrence_end_date': task.recurrenceEnd == null ? '' : isoDay(task.recurrenceEnd!),
         'priority': task.flag ? 'flag' : 'none',
         'reminder_enabled': task.remind,
-        // The server recomputes remind_at from the due day and this offset.
+        // The server recomputes remind_at from the due day and this offset
+        // unless the user pinned an exact instant.
         'reminder_offset_days': task.reminderOffsetDays,
+        'remind_at': task.remindAt == null ? '' : task.remindAt!.toUtc().toIso8601String(),
         'location': task.location ?? '',
         'notes': task.notes ?? '',
       });
@@ -222,6 +224,7 @@ class RemoteLedger {
         time: (row['due_time'] as String?) ?? '',
         remind: row['reminder_enabled'] == true,
         reminderOffsetDays: _int(row['reminder_offset_days']) ?? 0,
+        remindAt: _stamp(row['remind_at']),
         rec: rec,
         recurrenceAnchor: row['recurrence_anchor'] == 'completion' ? 'completion' : 'fixed',
         recurrenceEnd: _day(row['recurrence_end_date']),

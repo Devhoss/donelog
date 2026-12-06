@@ -386,7 +386,11 @@ class AppStore extends ChangeNotifier {
 
   bool _matchesScope(Task t, Scope s) => switch (s) {
         Scope.due => t.due != null && !dateOnly(t.due!).isAfter(today),
-        Scope.upcoming => t.due != null && dateOnly(t.due!).isAfter(today),
+        // The web's Upcoming is the next seven days, today included; a bare
+        // "anything after today" made the phone and the browser disagree.
+        Scope.upcoming => t.due != null &&
+            !dateOnly(t.due!).isBefore(today) &&
+            !dateOnly(t.due!).isAfter(addDays(today, 7)),
         Scope.someday => t.due == null,
       };
 
@@ -506,6 +510,7 @@ class AppStore extends ChangeNotifier {
       time: task.time,
       remind: task.remind,
       reminderOffsetDays: task.reminderOffsetDays,
+      remindAt: task.remindAt,
       rec: task.rec,
       recurrenceAnchor: task.recurrenceAnchor,
       recurrenceEnd: task.recurrenceEnd,
@@ -1073,15 +1078,37 @@ class AppStore extends ChangeNotifier {
 
   // ------------------------------------------------------------ search + review
 
-  List<Task> searchOpen(String query) {
-    final q = query.toLowerCase();
-    return openTasks.where((t) => t.title.toLowerCase().contains(q)).toList();
+  /// Search matches what the web palette matches: the title, the category
+  /// name and the notes (or the abandon reason once a record is closed).
+  List<Task> searchOpen(String query, {int? cat, bool flagged = false}) {
+    final q = query.trim().toLowerCase();
+    final hits = openTasks.where((t) {
+      if (flagged && !t.flag) return false;
+      if (cat != null && t.cat != cat) return false;
+      if (q.isEmpty) return true;
+      return t.title.toLowerCase().contains(q) ||
+          (catOf(t.cat)?.name.toLowerCase().contains(q) ?? false) ||
+          (t.notes ?? '').toLowerCase().contains(q);
+    }).toList();
+    hits.sort((a, b) {
+      final da = a.due == null ? '9999' : isoDay(a.due!);
+      final db = b.due == null ? '9999' : isoDay(b.due!);
+      return da.compareTo(db);
+    });
+    return hits;
   }
 
-  List<LedgerEntry> searchClosed(String query) {
-    final q = query.toLowerCase();
+  List<LedgerEntry> searchClosed(String query, {int? cat, bool flagged = false}) {
+    final q = query.trim().toLowerCase();
+    if (flagged) return [];
     return ledger
-        .where((r) => r.title.toLowerCase().contains(q))
+        .where((r) {
+          if (cat != null && r.cat != cat) return false;
+          if (q.isEmpty) return true;
+          return r.title.toLowerCase().contains(q) ||
+              (catOf(r.cat)?.name.toLowerCase().contains(q) ?? false) ||
+              (r.reason ?? '').toLowerCase().contains(q);
+        })
         .toList()
       ..sort((a, b) => b.at.compareTo(a.at));
   }

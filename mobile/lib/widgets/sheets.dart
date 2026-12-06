@@ -522,7 +522,11 @@ class _TaskSheetState extends State<_TaskSheet> {
             lastDate: DateTime(2035),
           );
           if (picked != null) {
-            setState(() => task.due = picked);
+            setState(() {
+              task.due = picked;
+              // The reminder follows the due day unless the user pins a time.
+              task.remindAt = null;
+            });
             store.saveTask(task);
           }
         },
@@ -539,7 +543,10 @@ class _TaskSheetState extends State<_TaskSheet> {
             initialTime: task.time.isEmpty ? const TimeOfDay(hour: 9, minute: 0) : _parseTime(task.time),
           );
           if (picked != null) {
-            setState(() => task.time = '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}');
+            setState(() {
+              task.time = '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
+              task.remindAt = null;
+            });
             store.saveTask(task);
           }
         },
@@ -668,7 +675,11 @@ class _TaskSheetState extends State<_TaskSheet> {
               value: task.reminderOffsetDays,
               scroll: false,
               onChanged: (value) {
-                setState(() => task.reminderOffsetDays = value);
+                setState(() {
+                  task.reminderOffsetDays = value;
+                  // A new offset moves the reminder: drop any pinned instant.
+                  task.remindAt = null;
+                });
                 store.saveTask(task);
               },
             ),
@@ -681,6 +692,13 @@ class _TaskSheetState extends State<_TaskSheet> {
                 style: logText(size: 12.5, height: 1.45, color: t.faint),
               ),
             ),
+          FieldRow(
+            label: 'Exact time',
+            value: '${fmtDay(task.remindAt ?? _derivedRemind(task))} · '
+                '${timeOf(task.remindAt ?? _derivedRemind(task))}',
+            chevron: true,
+            onTap: () => _pickRemindAt(store, task),
+          ),
         ],
       ],
       _Label('Where & notes', t),
@@ -767,14 +785,47 @@ class _TaskSheetState extends State<_TaskSheet> {
     ];
   }
 
-  /// The date and clock time the reminder will fire at, counted back from the
-  /// due day exactly the way the server computes `remind_at`.
+  /// The date and clock time the reminder will fire at: the pinned instant
+  /// when there is one, otherwise the due day counted back by the offset the
+  /// same way the server does.
   String _remindWhen(Task task) {
+    final pinned = task.remindAt;
+    if (pinned != null) return '${fmtDay(pinned)} · ${timeOf(pinned)}';
     final due = task.due;
     if (due == null) return 'needs a due date';
     final at = addDays(due, -task.reminderOffsetDays);
     final time = task.time.isEmpty ? '09:00' : task.time;
     return '${fmtDay(at)} · $time';
+  }
+
+  /// The instant the reminder would fire with no override.
+  DateTime _derivedRemind(Task task) {
+    final due = task.due ?? DateTime.now();
+    final at = addDays(due, -task.reminderOffsetDays);
+    final parts = task.time.split(':');
+    final hour = parts.length == 2 ? int.tryParse(parts[0]) ?? 9 : 9;
+    final minute = parts.length == 2 ? int.tryParse(parts[1]) ?? 0 : 0;
+    return DateTime(at.year, at.month, at.day, hour.clamp(0, 23), minute.clamp(0, 59));
+  }
+
+  /// Pick an exact day and clock time for this reminder, the way the web's
+  /// `remind_at` field works.
+  Future<void> _pickRemindAt(AppStore store, Task task) async {
+    final base = task.remindAt ?? _derivedRemind(task);
+    final day = await showDatePicker(
+      context: context,
+      initialDate: base,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2035),
+    );
+    if (day == null || !mounted) return;
+    final clock = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(base),
+    );
+    if (clock == null) return;
+    setState(() => task.remindAt = DateTime(day.year, day.month, day.day, clock.hour, clock.minute));
+    store.saveTask(task);
   }
 
   Widget _activity(LogTokens t, List<ActivityEvent> acts) {

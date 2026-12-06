@@ -52,6 +52,7 @@ class Task {
     this.time = '',
     this.remind = false,
     this.reminderOffsetDays = 0,
+    this.remindAt,
     this.rec = Recurrence.none,
     this.recurrenceAnchor = 'fixed',
     this.recurrenceEnd,
@@ -73,6 +74,10 @@ class Task {
 
   /// How many days before the due day the reminder fires (0 = that day).
   int reminderOffsetDays;
+
+  /// An exact reminder instant when the user overrode the derived one; null
+  /// keeps the due day, its time and the offset in charge.
+  DateTime? remindAt;
   Recurrence rec;
 
   /// `fixed` keeps the cadence on the due date; `completion` restarts it from

@@ -254,7 +254,6 @@ Map<int, List<ActivityEvent>> demoActivity([DateTime? now]) {
 }
 
 /// Recent searches offered above the search results.
-const List<String> demoRecents = ['#Money', 'flagged', 'dentist', 'monthly'];
 
 /// The capture bar's rotating syntax examples, as plain text.
 const List<String> demoCaptureExamples = [
