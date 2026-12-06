@@ -378,6 +378,72 @@ class ApiClient {
     return ApiUser.fromJson(_one(json, 'user'));
   }
 
+  // ----------------------------------------------------------- attachments
+
+  Future<List<Map<String, dynamic>>> listAttachments(int taskId) async =>
+      _rows(await _send('GET', '/api/tasks/$taskId/attachments', auth: true), 'attachments');
+
+  /// Sends the file and the task it belongs to as one multipart form, the way
+  /// the browser does: no JSON content type, and the file keeps its own name.
+  Future<Map<String, dynamic>> uploadAttachment({
+    required int taskId,
+    required String filename,
+    required String mime,
+    required List<int> bytes,
+  }) async {
+    final boundary = '----donelog${DateTime.now().microsecondsSinceEpoch}';
+    final safeName = filename.replaceAll(RegExp(r'[\r\n"\\]'), '_');
+    final head = utf8.encode('--$boundary\r\n'
+        'Content-Disposition: form-data; name="task_id"\r\n\r\n'
+        '$taskId\r\n'
+        '--$boundary\r\n'
+        'Content-Disposition: form-data; name="file"; filename="$safeName"\r\n'
+        'Content-Type: $mime\r\n\r\n');
+    final tail = utf8.encode('\r\n--$boundary--\r\n');
+    final json = await _send(
+      'POST',
+      '/api/attachments',
+      auth: true,
+      rawBody: <int>[...head, ...bytes, ...tail],
+      contentType: 'multipart/form-data; boundary=$boundary',
+    );
+    return _one(json, 'attachment');
+  }
+
+  Future<Uint8List> attachmentBytes(int id) async {
+    final client = HttpClient()..connectionTimeout = _timeout;
+    try {
+      final request = await client
+          .getUrl(Uri.parse('$baseUrl/api/attachments/$id/download'))
+          .timeout(_timeout);
+      if (token != null) {
+        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      }
+      final response = await request.close().timeout(_timeout);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw ApiException('Could not download that file.', status: response.statusCode);
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in response) {
+        builder.add(chunk);
+      }
+      return builder.takeBytes();
+    } on ApiException {
+      rethrow;
+    } on SocketException {
+      throw ApiException('Could not reach the server for that file.');
+    } on TimeoutException {
+      throw ApiException('The server took too long to answer.');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Detaches a file from its task; the server keeps the row, the task loses it.
+  Future<void> detachAttachment(int id) async {
+    await _send('PATCH', '/api/attachments/$id', auth: true, body: {'task_id': null});
+  }
+
   Future<void> telegramConnect(String token, String chatId) async {
     await _send('POST', '/api/settings/telegram/connect', auth: true, body: {
       'token': token.trim(),

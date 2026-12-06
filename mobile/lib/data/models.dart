@@ -117,6 +117,17 @@ class LedgerEntry {
   final String? reason;
 }
 
+/// A file kept with a task: name and size are all the sheet needs; the bytes
+/// stay on the server until the user opens one.
+class Attachment {
+  const Attachment({required this.id, required this.name, required this.size, this.mime = ''});
+
+  final int id;
+  final String name;
+  final int size;
+  final String mime;
+}
+
 /// One line of a record's append-only activity trail.
 class ActivityEvent {
   const ActivityEvent(this.event, this.at, {this.note});

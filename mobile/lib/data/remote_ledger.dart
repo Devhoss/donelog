@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/tokens.dart';
@@ -144,6 +146,35 @@ class RemoteLedger {
       'reminder_enabled': remind,
     });
   }
+
+  /// The files kept with a task.
+  Future<List<Attachment>> attachments(int taskId) async {
+    final rows = await api.listAttachments(taskId);
+    return [
+      for (final row in rows)
+        Attachment(
+          id: _int(row['id']) ?? 0,
+          name: (row['filename'] as String?)?.isNotEmpty == true
+              ? row['filename'] as String
+              : 'attachment',
+          size: _int(row['size']) ?? _int(row['size_bytes']) ?? 0,
+          mime: (row['content_type'] as String?) ?? '',
+        ),
+    ];
+  }
+
+  Future<void> uploadAttachment({
+    required int taskId,
+    required String filename,
+    required String mime,
+    required List<int> bytes,
+  }) async {
+    await api.uploadAttachment(taskId: taskId, filename: filename, mime: mime, bytes: bytes);
+  }
+
+  Future<Uint8List> downloadAttachment(int id) => api.attachmentBytes(id);
+
+  Future<void> removeAttachment(int id) => api.detachAttachment(id);
 
   Future<void> saveSettings(Map<String, Object?> patch) => api.saveSettings(patch);
 

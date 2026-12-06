@@ -1,5 +1,12 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../data/api_client.dart';
 import '../data/app_store.dart';
 import '../data/capture_parse.dart';
 import '../data/models.dart';
@@ -334,10 +341,135 @@ class _TaskSheetState extends State<_TaskSheet> {
   late final TextEditingController _titleController =
       TextEditingController(text: widget.task?.title ?? widget.entry?.title ?? '');
 
+  // The task's files. Null means "not read yet", so an empty list can say
+  // "No attachments yet" without flickering while the first read runs.
+  List<Attachment>? _attachments;
+  String? _attachmentsError;
+  bool _attachmentsBusy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.task != null) _loadAttachments();
+  }
+
   @override
   void dispose() {
     _titleController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadAttachments() async {
+    final remote = widget.store.remote;
+    final task = widget.task;
+    if (remote == null || task == null) return;
+    try {
+      final files = await remote.attachments(task.id);
+      if (!mounted) return;
+      setState(() {
+        _attachments = files;
+        _attachmentsError = null;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _attachmentsError = e.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _attachmentsError = 'Could not load attachments.');
+    }
+  }
+
+  Future<void> _pickAttachment() async {
+    final remote = widget.store.remote;
+    final task = widget.task;
+    if (remote == null || task == null) return;
+    final file = await FilePicker.pickFile(
+      dialogTitle: 'Attach a file',
+      type: FileType.custom,
+      allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp', 'gif', 'pdf', 'txt', 'md'],
+    );
+    if (file == null || !mounted) return;
+    final bytes = await file.readAsBytes();
+    if (!mounted) return;
+    if (bytes.length > _maxAttachmentBytes) {
+      setState(() => _attachmentsError = 'File is larger than 10 MB.');
+      return;
+    }
+    setState(() {
+      _attachmentsBusy = true;
+      _attachmentsError = null;
+    });
+    try {
+      await remote.uploadAttachment(
+        taskId: task.id,
+        filename: file.name,
+        mime: _mimeFor(file.extension),
+        bytes: bytes,
+      );
+      await _loadAttachments();
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _attachmentsError = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _attachmentsError = 'Upload failed.');
+    } finally {
+      if (mounted) setState(() => _attachmentsBusy = false);
+    }
+  }
+
+  Future<void> _openAttachment(Attachment file) async {
+    final remote = widget.store.remote;
+    if (remote == null) return;
+    setState(() {
+      _attachmentsBusy = true;
+      _attachmentsError = null;
+    });
+    try {
+      final bytes = await remote.downloadAttachment(file.id);
+      final dir = await getTemporaryDirectory();
+      final safe = file.name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+      final saved = File('${dir.path}/${file.id}-$safe');
+      await saved.writeAsBytes(bytes, flush: true);
+      await SharePlus.instance.share(ShareParams(files: [XFile(saved.path, name: file.name)], text: file.name));
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _attachmentsError = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _attachmentsError = 'Could not open that file.');
+    } finally {
+      if (mounted) setState(() => _attachmentsBusy = false);
+    }
+  }
+
+  Future<void> _removeAttachment(Attachment file) async {
+    final remote = widget.store.remote;
+    if (remote == null) return;
+    setState(() {
+      _attachmentsBusy = true;
+      _attachmentsError = null;
+    });
+    try {
+      await remote.removeAttachment(file.id);
+      await _loadAttachments();
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _attachmentsError = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _attachmentsError = 'Could not remove that file.');
+    } finally {
+      if (mounted) setState(() => _attachmentsBusy = false);
+    }
+  }
+
+  Future<void> _openMaps(String location) async {
+    final uri = Uri.parse(
+      'https://www.google.com/maps/search/?api=1&query=${Uri.encodeComponent(location)}',
+    );
+    try {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('No app answered the maps link.')),
+      );
+    }
   }
 
   bool get _closed => widget.entry != null;
@@ -722,6 +854,22 @@ class _TaskSheetState extends State<_TaskSheet> {
             },
           ),
         ),
+      if (task.location?.isNotEmpty == true)
+        Padding(
+          padding: const EdgeInsets.only(top: 8, bottom: 2),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _openMaps(task.location!),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                AppIcon(AppIconName.search, size: 13, color: t.info, strokeWidth: 2),
+                const SizedBox(width: 6),
+                Text('Open in maps', style: logText(size: 12.5, weight: 600, color: t.info)),
+              ],
+            ),
+          ),
+        ),
       FieldRow(
         icon: AppIconName.ledger,
         label: 'Notes',
@@ -743,6 +891,8 @@ class _TaskSheetState extends State<_TaskSheet> {
             },
           ),
         ),
+      _Label('Attachments', t),
+      ..._attachmentRows(t, store, task),
       if (task.rec != Recurrence.none) ...[
         _Label('Series', t),
         if (task.seriesStopped)
@@ -796,6 +946,110 @@ class _TaskSheetState extends State<_TaskSheet> {
     final at = addDays(due, -task.reminderOffsetDays);
     final time = task.time.isEmpty ? '09:00' : task.time;
     return '${fmtDay(at)} · $time';
+  }
+
+  /// The task's files: what the server holds, one tap to share a copy, and a
+  /// picker that uploads the same kinds of files the web accepts.
+  List<Widget> _attachmentRows(LogTokens t, AppStore store, Task task) {
+    if (store.remote == null) {
+      return [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Text('Attachments need the server.', style: logText(size: 12.5, color: t.faint)),
+        ),
+      ];
+    }
+    final files = _attachments;
+    return [
+      for (final file in files ?? const <Attachment>[])
+        Container(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 2),
+          decoration: BoxDecoration(border: Border(bottom: BorderSide(color: t.line))),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      file.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: logText(size: 14, color: t.text),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(_bytesLabel(file.size), style: logText(size: 11, mono: true, color: t.faint)),
+                  ],
+                ),
+              ),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _attachmentsBusy ? null : () => _openAttachment(file),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  child: Text('Open', style: logText(size: 12.5, weight: 600, color: t.accent)),
+                ),
+              ),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _attachmentsBusy ? null : () => _removeAttachment(file),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+                  child: Text('Remove', style: logText(size: 12.5, color: t.danger)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      if (files == null && _attachmentsError == null)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Text('Loading attachments…', style: logText(size: 12.5, color: t.faint)),
+        ),
+      if (files != null && files.isEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Text('No attachments yet.', style: logText(size: 12.5, color: t.faint)),
+        ),
+      if (_attachmentsError != null)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Text(_attachmentsError!, style: logText(size: 12.5, height: 1.45, color: t.danger)),
+        ),
+      Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: LogButton(
+          _attachmentsBusy ? 'Working…' : 'Add a file',
+          icon: AppIconName.ledger,
+          enabled: !_attachmentsBusy,
+          onTap: _pickAttachment,
+        ),
+      ),
+      Text(
+        'Images, PDF, Markdown or text · up to 10 MB',
+        style: logText(size: 11.5, color: t.faint),
+      ),
+      const SizedBox(height: 2),
+    ];
+  }
+
+  static const int _maxAttachmentBytes = 10 * 1024 * 1024;
+
+  String _mimeFor(String? extension) => switch (extension?.toLowerCase()) {
+        'png' => 'image/png',
+        'jpg' || 'jpeg' => 'image/jpeg',
+        'webp' => 'image/webp',
+        'gif' => 'image/gif',
+        'pdf' => 'application/pdf',
+        'md' => 'text/markdown',
+        'txt' => 'text/plain',
+        _ => 'application/octet-stream',
+      };
+
+  String _bytesLabel(int size) {
+    if (size < 1024) return '$size B';
+    if (size < 1024 * 1024) return '${(size / 1024).toStringAsFixed(1)} KB';
+    return '${(size / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 
   /// The instant the reminder would fire with no override.

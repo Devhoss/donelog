@@ -110,6 +110,9 @@ class AppStore extends ChangeNotifier {
 
   bool get isRemote => _remote != null;
 
+  /// The server ledger, for the pieces that talk to it directly (attachments).
+  RemoteLedger? get remote => _remote;
+
   final List<ToastMessage> toasts = [];
   int _toastId = 0;
   final Map<int, Timer> _toastTimers = {};
