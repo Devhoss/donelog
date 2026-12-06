@@ -1,13 +1,14 @@
 package store
 
-import (
-	"database/sql"
-	"errors"
-	"fmt"
-	"html"
-	"strings"
-	"time"
-)
+	import (
+		"database/sql"
+		"errors"
+		"fmt"
+		"html"
+		"log"
+		"strings"
+		"time"
+	)
 
 func esc(s string) string { return html.EscapeString(s) }
 
@@ -313,6 +314,9 @@ func (s *Store) RunDueReminders(sender Sender, now time.Time) (int, error) {
 			}
 			continue
 		}
+		// One line per delivery, so a duplicate in Telegram can be traced back to
+		// the instance that sent it.
+		log.Printf("scheduler: reminder sent task=%d user=%d at=%s", d.id, d.owner, remindStr)
 		sent++
 	}
 	return sent, nil
