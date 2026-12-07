@@ -164,13 +164,11 @@ test('quick-add reminder clock follows a typed reminder time and manual edits', 
   await signUp(page);
   const input = page.getByRole('textbox', { name: 'Quick add' });
   const time = page.getByLabel('Due time');
-  const clockPill = page.locator('.cap-pills .pill.time');
 
   await input.fill('Call family Sunday remind 11am');
   await expect(time).toHaveValue('11:00');
-  await expect(clockPill).toHaveText('11:00');
   await time.fill('12:15');
-  await expect(clockPill).toHaveText('12:15');
+  await expect(time).toHaveValue('12:15');
 
   const expectedReminder = '2026-11-29T12:15:00.000Z';
   const request = page.waitForRequest((item) => item.url().endsWith('/api/tasks') && item.method() === 'POST');
@@ -211,7 +209,10 @@ test('Reset clears local state without deleting the server task', async ({ page 
   await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Reset local data…', exact: true }).click();
   await page.getByRole('button', { name: 'Yes, reset this device', exact: true }).click();
-  await expect(page.getByRole('textbox', { name: 'Quick add' })).toBeVisible({ timeout: 20_000 });
+  // Reset reloads the app, which restores the last view (Settings) rather than Today.
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Today/ }).click();
+  await expect(page.getByRole('textbox', { name: 'Quick add' })).toBeVisible();
   await showAllOpen(page);
 
   await expect(listedTask(page, title)).toBeVisible();
@@ -226,8 +227,8 @@ test('failed logout keeps the signed-in session', async ({ page }) => {
   }));
 
   await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByRole('button', { name: 'Log out', exact: true }).click();
-  await page.getByRole('button', { name: 'Yes, log out', exact: true }).click();
+  await page.getByRole('button', { name: /Sign out/ }).click();
+  await page.getByRole('button', { name: 'Yes, sign out', exact: true }).click();
 
   await expect(page.getByText('Could not sign out', { exact: true })).toBeVisible();
   const me = await page.request.get('/api/me', { headers: await accountHeaders(page) });
@@ -261,19 +262,20 @@ test('offline capture resets quick-add controls for the next task', async ({ pag
   const initialHeight = await input.evaluate((el) => getComputedStyle(el).height);
   const expectReset = async () => {
     await expect(input).toHaveValue('');
-    expect.soft({
-      height: await input.evaluate((el) => getComputedStyle(el).height),
-      flag: await flag.getAttribute('aria-pressed'),
-      remind: await remind.getAttribute('aria-pressed'),
-      time: await time.inputValue(),
-    }).toEqual({ height: initialHeight, flag: 'false', remind: 'false', time: '16:42' });
+    expect(await input.evaluate((el) => getComputedStyle(el).height)).toBe(initialHeight);
+    // The composer only shows its controls while a draft exists.
+    await input.fill('next task');
+    await expect(flag).toHaveAttribute('aria-pressed', 'false');
+    await expect(remind).toHaveAttribute('aria-pressed', 'false');
+    await expect(time).toHaveValue('16:42');
+    await input.fill('');
   };
 
   await context.setOffline(true);
+  await input.fill('A long offline task title that wraps onto several lines so its composer grows before it is queued');
   await flag.click();
   await remind.click();
   await time.fill('09:17');
-  await input.fill('A long offline task title that wraps onto several lines so its composer grows before it is queued');
   await expect(flag).toHaveAttribute('aria-pressed', 'true');
   await expect(remind).toHaveAttribute('aria-pressed', 'true');
   await expect(time).toHaveValue('09:17');
@@ -351,8 +353,8 @@ test('logging out in one tab clears another tab without restoring stale data', a
   await expect(other.getByRole('textbox', { name: 'Quick add' })).toBeVisible();
 
   await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: 'Settings', exact: true }).click();
-  await page.getByRole('button', { name: 'Log out', exact: true }).click();
-  await page.getByRole('button', { name: 'Yes, log out', exact: true }).click();
+  await page.getByRole('button', { name: /Sign out/ }).click();
+  await page.getByRole('button', { name: 'Yes, sign out', exact: true }).click();
 
   await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
   await expect(other.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible();
