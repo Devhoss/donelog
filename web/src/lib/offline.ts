@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { ApiError, AuthChangedError, CredentialPersistenceError, captureAuth, getApiBase, setWebAccountId } from './api';
+import { ApiError, AuthChangedError, captureAuth, getApiBase, setWebAccountId } from './api';
 import type { User } from './auth';
 import { ACTIVE_AUTH_KEY, ACTIVE_SCOPE_KEY, PENDING_CLEANUP_PREFIX, SIGNED_OUT_SCOPE_KEY, db, deleteMeta, enqueueOutbox, getMeta, setMeta, type OutboxOp } from './db';
 
@@ -8,7 +8,7 @@ let identityWrites: Promise<unknown> = Promise.resolve();
 let identityChannel: BroadcastChannel | null = null;
 
 function offlineIdentityChannel(): BroadcastChannel | null {
-  if (captureAuth().native || typeof BroadcastChannel === 'undefined') return null;
+  if (typeof BroadcastChannel === 'undefined') return null;
   if (!identityChannel) {
     try {
       identityChannel = new BroadcastChannel('donelog-web-identity');
@@ -56,16 +56,8 @@ function queueIdentityWrite<T>(operation: () => Promise<T>): Promise<T> {
 function identityAuthCurrent(auth: ReturnType<typeof captureAuth>, origin: string): boolean {
   const current = captureAuth();
   return current.generation === auth.generation
-    && current.token === auth.token
-    && (auth.native || current.webAccountId === auth.webAccountId)
+    && current.webAccountId === auth.webAccountId
     && getApiBase().replace(/\/+$/, '') === origin;
-}
-
-async function activeAuthBinding(auth: ReturnType<typeof captureAuth>, origin: string): Promise<string> {
-  if (auth.native && !auth.token) throw new Error('A saved native credential is required for offline access.');
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${origin}\0${auth.token ?? ''}`));
-  if (!identityAuthCurrent(auth, origin)) throw new AuthChangedError('Credentials changed during offline identity activation.');
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 async function clearScopeMarkers(): Promise<void> {
@@ -120,17 +112,8 @@ export async function loadOfflineScope(): Promise<string | null> {
     const signedOut = (await getMeta(SIGNED_OUT_SCOPE_KEY)) ?? null;
     const prefix = `${origin}|`;
     const account = stored?.startsWith(prefix) ? stored.slice(prefix.length) : '';
-    // A native tombstone is authoritative only after the saved credential is
-    // gone. If token removal and marker rollback both failed, recover the same
-    // scope provisionally; its auth binding and server checks still fence it.
-    const recoverableNativeSignOut = auth.native && Boolean(auth.token) && stored !== null && signedOut === stored;
-    let valid = /^id:[1-9]\d*$/.test(account) && Number.isSafeInteger(Number(account.slice(3))) && (signedOut !== stored || recoverableNativeSignOut);
-    if (valid && auth.native) {
-      const binding = await getMeta(ACTIVE_AUTH_KEY);
-      valid = Boolean(auth.token) && Boolean(binding) && binding === await activeAuthBinding(auth, origin);
-    } else if (valid) {
-      valid = auth.webAccountId !== null && Number(account.slice(3)) === auth.webAccountId;
-    }
+    let valid = /^id:[1-9]\d*$/.test(account) && Number.isSafeInteger(Number(account.slice(3))) && signedOut !== stored;
+    if (valid) valid = auth.webAccountId !== null && Number(account.slice(3)) === auth.webAccountId;
     if (!identityAuthCurrent(auth, origin)) {
       activeScope = null;
       return null;
@@ -153,22 +136,19 @@ export function activateOfflineIdentity(user: User, client: QueryClient): Promis
   const next = offlineScope(user);
   return queueIdentityWrite(async () => {
     if (!identityAuthCurrent(auth, origin)) return false;
-    if (!auth.native && auth.webAccountId !== user.id) return false;
+    if (auth.webAccountId !== user.id) return false;
     if (!await deletePendingCleanups()) throw new Error('Pending offline data cleanup could not be completed.');
     if (!identityAuthCurrent(auth, origin)) return false;
     const previous = activeScope;
     if (previous !== next) client.clear();
     activeScope = null;
     try {
-      const binding = await activeAuthBinding(auth, origin);
       await deleteMeta(SIGNED_OUT_SCOPE_KEY);
-      if (!identityAuthCurrent(auth, origin)) throw new AuthChangedError('Credentials changed during offline identity activation.');
-      if (auth.native) await setMeta(ACTIVE_AUTH_KEY, binding);
       if (!identityAuthCurrent(auth, origin)) throw new AuthChangedError('Credentials changed during offline identity activation.');
       await setMeta(ACTIVE_SCOPE_KEY, next);
       if (!identityAuthCurrent(auth, origin)) throw new AuthChangedError('Credentials changed during offline identity activation.');
       activeScope = next;
-      if (!auth.native) publishIdentityChange('activated', next);
+      publishIdentityChange('activated', next);
       return previous !== next;
     } catch (error) {
       activeScope = null;
@@ -281,7 +261,7 @@ export class SignOutRevocationError extends Error {
 function isLoggedOutAuthCurrent(auth: ReturnType<typeof captureAuth>, origin: string): boolean {
   const current = captureAuth();
   return current.generation === auth.generation + 1
-    && current.token === null
+    && current.webAccountId === null
     && getApiBase().replace(/\/+$/, '') === origin;
 }
 
@@ -296,7 +276,6 @@ function isLoggedOutIdentityCurrent(identity: OfflineIdentitySnapshot): boolean 
 export async function signOutOfflineIdentity(
   client: QueryClient,
   revokeSession: () => Promise<unknown>,
-  cancelReminders?: (identity: OfflineIdentitySnapshot) => Promise<void>,
 ): Promise<boolean | null> {
   const auth = captureAuth();
   const origin = getApiBase().replace(/\/+$/, '');
@@ -310,7 +289,6 @@ export async function signOutOfflineIdentity(
         await revokeSession();
       } catch (error) {
         if (error instanceof AuthChangedError) return null;
-        if (error instanceof CredentialPersistenceError) throw error;
         if (!isLoggedOutAuthCurrent(auth, origin)) throw error;
         revocationFailed = !(error instanceof ApiError && error.status === 401);
         revocationError = error;
@@ -321,12 +299,6 @@ export async function signOutOfflineIdentity(
       return cleared;
     });
   }
-  try {
-    await cancelReminders?.(identity);
-  } catch (error) {
-    if (!isCurrentOfflineIdentity(identity)) return null;
-    throw error;
-  }
   return queueIdentityWrite(async () => {
     if (!isCurrentOfflineIdentity(identity)) return null;
     await setMeta(SIGNED_OUT_SCOPE_KEY, identity.scope);
@@ -335,15 +307,8 @@ export async function signOutOfflineIdentity(
     try {
       await revokeSession();
     } catch (error) {
-      if (error instanceof AuthChangedError || error instanceof CredentialPersistenceError || !isLoggedOutIdentityCurrent(identity)) {
-        try {
-          await deleteMeta(SIGNED_OUT_SCOPE_KEY);
-        } catch (rollbackError) {
-          // Token removal is the primary failure. A leftover tombstone is
-          // recoverable at startup only for the same still-saved native credential.
-          if (error instanceof CredentialPersistenceError) throw error;
-          throw rollbackError;
-        }
+      if (error instanceof AuthChangedError || !isLoggedOutIdentityCurrent(identity)) {
+        await deleteMeta(SIGNED_OUT_SCOPE_KEY);
         if (error instanceof AuthChangedError) return null;
         throw error;
       }

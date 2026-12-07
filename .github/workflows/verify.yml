@@ -2,7 +2,7 @@ name: Verify
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -96,49 +96,23 @@ jobs:
       - name: Check patch whitespace
         run: git diff --check
 
-  android:
-    name: Android checks and packages
+  mobile:
+    name: Flutter analyze and tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: subosito/flutter-action@v2
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
+          channel: stable
       - name: Install dependencies
-        working-directory: web
-        run: npm ci
-      - name: Build and sync web assets
-        working-directory: web
-        run: |
-          npm run build
-          npx cap sync android
-      - name: Test lint and assemble
-        working-directory: web/android
-        run: ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease --console=plain
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android-packages-unsigned
-          path: |
-            web/android/app/build/outputs/apk/debug/*.apk
-            web/android/app/build/outputs/apk/release/*.apk
-          retention-days: 14
-      - name: Checksum packages
-        working-directory: web/android
-        run: |
-          mkdir -p release-manifest
-          sha256sum app/build/outputs/apk/debug/*.apk app/build/outputs/apk/release/*.apk > release-manifest/SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android-checksums
-          path: web/android/release-manifest/SHA256SUMS
-          retention-days: 14
+        working-directory: mobile
+        run: flutter pub get
+      - name: Analyze
+        working-directory: mobile
+        run: flutter analyze
+      - name: Test
+        working-directory: mobile
+        run: flutter test
 
   container:
     name: Container build and smoke

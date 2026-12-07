@@ -4,7 +4,7 @@ A personal, self-hosted todo app where finished work becomes a permanent, review
 
 Every item has a lifecycle (`open → done / abandoned / deferred`), no item is ever hard-deleted, and the payoff screen is the **Review**: what you got done this month/year, what you abandoned and why, and what's been sitting open the longest.
 
-Self-hosted in one Docker container (Go + SQLite). React PWA for phone + desktop, with a Capacitor Android shell for native reminders and attachment sharing.
+Self-hosted in one Docker container (Go + SQLite). React PWA for phone + desktop, plus a native Flutter Android app for reminders and attachments.
 
 ## Quick start
 
@@ -29,10 +29,11 @@ signup; there is no bootstrap password.
 
 ## Status
 
-The Go/SQLite backend, sync contract, React PWA, and Capacitor Android shell are
-implemented and deployed. The current Android release candidate (`1.0.3`,
-versionCode 15) is production-signed; device installation and the remaining
-physical-device lifecycle gates are documented in the release guide.
+The Go/SQLite backend, sync contract, React PWA, and Flutter Android app are
+implemented. The app is `1.1.0+16`; it replaces the retired Capacitor shell and
+is signed with the release keystore described in the release guide. Device
+installation and the remaining physical-device lifecycle gates are documented
+there too.
 
 ## Source
 
@@ -116,9 +117,9 @@ newly issued codes. These in-memory limits expire and reset on server restart;
 they do not permanently lock an account. See [the API contract](server/API.md#password-recovery)
 for exact responses and reset semantics.
 
-### Signed-out mobile clients after a reset
+### Signed-out clients after a reset
 
-A `401` clears the native bearer token, returns to sign-in, and preserves the
+A `401` clears the stored session, returns the app to sign-in, and preserves the
 local Dexie outbox, query cache, and sync metadata. After the next successful
 sign-in, queued work replays with the new credentials before the change delta is
 applied. Explicit sign-out or an explicit local-data reset remains separate and

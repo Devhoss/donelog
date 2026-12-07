@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { setAuthToken } from './api';
+import { setWebAccountId } from './api';
 import {
   buildAccentPatch,
   buildLocalePatch,
@@ -13,7 +13,7 @@ import {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  setAuthToken(null);
+  setWebAccountId(null);
 });
 
 function jsonResponse(body: unknown, ok = true, status = 200): Response {
@@ -105,10 +105,10 @@ describe('settings PUT payload shapes (live API contract)', () => {
     let finishRequest!: (response: Response) => void;
     const response = new Promise<Response>((resolve) => { finishRequest = resolve; });
     vi.stubGlobal('fetch', vi.fn(() => response));
-    setAuthToken('old-token');
+    setWebAccountId(7);
 
     const pending = settingsApi.put(buildThemePatch('paper'));
-    setAuthToken('new-token');
+    setWebAccountId(8);
     finishRequest(jsonResponse({ settings: { theme: 'paper', accent: 'blue' } }));
 
     await expect(pending).rejects.toThrow('Credentials changed during request.');

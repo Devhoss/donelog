@@ -13,20 +13,16 @@ server/internal/api/web-dist/*
 !/.env.example
 .DS_Store
 
-# Android / Capacitor build setup (plan §8 item 1)
+# Android release signing (Flutter shell). The keystore and its key.properties
+# stay on the build machine; see docs/RELEASING.md.
 *.jks
 *.keystore
 keystore.properties
-android/local.properties
-android/.gradle/
-android/app/build/
-android/build/
-# Platform actually lives at web/android (npm root = web/); root-anchored
-# patterns above do not match it, so mirror them at the real location.
-web/android/local.properties
-web/android/.gradle/
-web/android/app/build/
-web/android/build/
+mobile/android/key.properties
+mobile/android/local.properties
+mobile/android/.gradle/
+mobile/android/app/build/
+mobile/android/build/
 web/test-results/
 web/playwright-report/
 docs-private/

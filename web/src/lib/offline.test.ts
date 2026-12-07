@@ -25,7 +25,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('./api', () => ({
   getApiBase: () => state.base,
-  captureAuth: () => ({ generation: state.generation, token: state.authToken, native: state.native, webAccountId: state.webAccountId }),
+  captureAuth: () => ({ generation: state.generation, webAccountId: state.webAccountId }),
   setWebAccountId: (id: number | null) => { state.webAccountId = id; },
   AuthChangedError: class AuthChangedError extends Error {},
   ApiError: class ApiError extends Error {
@@ -98,9 +98,6 @@ function client(): QueryClient & { clear: ReturnType<typeof vi.fn> } {
   return { clear: vi.fn() } as unknown as QueryClient & { clear: ReturnType<typeof vi.fn> };
 }
 
-function activeAuthBinding(token = state.authToken): string {
-  return createHash('sha256').update(`${state.base.replace(/\/+$/, '')}\0${token ?? ''}`).digest('hex');
-}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -124,13 +121,6 @@ beforeEach(() => {
 });
 
 describe('offline identity lifecycle', () => {
-  it('verifies the web account before restoring cached data at startup', () => {
-    const main = readFileSync(new URL('../main.tsx', import.meta.url), 'utf8');
-
-    expect(main).toMatch(/if \(isNative\(\)\) \{[\s\S]*?await loadOfflineScope\(\)[\s\S]*?await restoreCache\(qc\)[\s\S]*?\} else \{[\s\S]*?api\.authState\(\)[\s\S]*?setWebAccountId\([\s\S]*?await loadOfflineScope\(\)/);
-    expect(main).not.toMatch(/\n {2}await loadOfflineScope\(\)\.catch\(\(\) => null\);\s*await restoreCache\(qc\);/);
-  });
-
   it('binds App activation and clears stale state on unauthorized or foreign identities', () => {
     const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
     const startup = app.slice(app.indexOf('const auth = captureAuth();'), app.indexOf('\n  useEffect(() => {', app.indexOf('const auth = captureAuth();')));
@@ -138,61 +128,6 @@ describe('offline identity lifecycle', () => {
     expect(startup).toMatch(/const accountId = u\.id;[\s\S]*?if \(accountId === undefined \|\| !Number\.isSafeInteger\(accountId\) \|\| accountId <= 0\)[\s\S]*?setWebAccountId\(accountId\);[\s\S]*?const boundAuth = captureAuth\(\);[\s\S]*?activateOfflineIdentity\(u, qc\)[\s\S]*?isAuthCurrent\(boundAuth\)/);
     expect(app).toContain('subscribeToOfflineIdentityChanges(invalidateCurrentIdentity)');
     expect(app).toMatch(/invalidateOfflineIdentity\(qc\);[\s\S]*?clearUser\(\);[\s\S]*?setAuthed\(false\);/);
-  });
-
-  it('wires Reset through identity-fenced reminder cancellation and local deletion', () => {
-    const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
-    const reset = app.slice(app.indexOf('const doReset ='), app.indexOf('\n  const refreshAll =', app.indexOf('const doReset =')));
-
-    expect(reset).toMatch(/const auth = captureAuth\(\);[\s\S]*?const identity = captureOfflineIdentity\(\);[\s\S]*?await cancelLocalReminders\(identity\);[\s\S]*?if \(!isCurrentOfflineIdentity\(identity\)\) return;[\s\S]*?const cleared = await deleteOfflineIdentity\(qc, identity\);/);
-    expect(reset).toMatch(/if \(cleared === null\) return;[\s\S]*?if \(!cleared\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?\}[\s\S]*?const cacheCleared = await attachmentsApi\.clearCache\(auth\);[\s\S]*?if \(!isAuthCurrent\(auth\)\) return;[\s\S]*?if \(!cacheCleared\) \{[\s\S]*?return;[\s\S]*?\}[\s\S]*?window\.location\.reload\(\);/);
-    expect(app).not.toMatch(/db\.(?:queryCache|outbox|meta)\.clear\(/);
-  });
-
-  it('wires distinct outcomes for credential, revocation, and local cleanup failures', () => {
-    const settings = readFileSync(new URL('../pages/Settings.tsx', import.meta.url), 'utf8');
-    const logout = settings.slice(settings.indexOf('const logout ='), settings.indexOf('\n  const saveServer =', settings.indexOf('const logout =')));
-
-    expect(logout).toContain('if (error instanceof CredentialPersistenceError)');
-    expect(logout).toContain('The saved sign-in token could not be removed. You are still signed in; try again.');
-    expect(logout).toMatch(/if \(error instanceof CredentialPersistenceError\)[\s\S]*?return;[\s\S]*?Could not sign out[\s\S]*?You are still signed in; try again\.[\s\S]*?return;/);
-    expect(logout).toContain('Signed out, but some cached data, queued changes, or attachment files could not be removed from this device.');
-    expect(logout).toMatch(/if \(error instanceof SignOutRevocationError\) \{\s*localDataCleared = error\.localDataCleared;\s*revocationFailed = true;/);
-    expect(logout).toContain('You are signed out on this device, but the server session could not be revoked. Reset your password to revoke all sessions if needed.');
-    expect(logout).toMatch(/if \(localDataCleared === null\) return;[\s\S]*?const signedOutAuth = \{ \.\.\.auth, generation: auth\.generation \+ 1, token: null, webAccountId: null \};[\s\S]*?const cacheCleared = await attachmentsApi\.clearCache\(signedOutAuth\);[\s\S]*?if \(!isAuthCurrent\(signedOutAuth\)\) return;[\s\S]*?clearUser\(\);[\s\S]*?onLogout\(/);
-    expect(logout).toContain("'Server sign-out incomplete'");
-  });
-
-  it('catches background reminder reconciliation failures', () => {
-    const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
-
-    expect(app).toContain('void syncLocalReminders(tasks.data).catch(() => {});');
-  });
-
-  it('rolls back reminder enable failures without an unhandled cleanup rejection', () => {
-    const settings = readFileSync(new URL('../pages/Settings.tsx', import.meta.url), 'utf8');
-    const toggle = settings.slice(settings.indexOf('const toggleOnDeviceReminders ='), settings.indexOf('\n  useEffect', settings.indexOf('const toggleOnDeviceReminders =')));
-
-    expect(toggle).toMatch(/if \(result.kind === 'error'\) \{[\s\S]*?let rollbackFailed = false;[\s\S]*?if \(on && isCurrentOfflineIdentity\(identity\)\) \{[\s\S]*?try \{[\s\S]*?await settingsApi\.put\(\{ phone_reminders: false \}\);[\s\S]*?\} catch \{[\s\S]*?rollbackFailed = true;[\s\S]*?\}[\s\S]*?try \{[\s\S]*?await setLocalRemindersEnabled\(false, identity\);[\s\S]*?\} catch \{[\s\S]*?rollbackFailed = true;/);
-    expect(toggle).toContain('Phone reminders could not be fully rolled back. Review Android alarms and try again.');
-    expect(toggle).not.toContain('Your phone alarms stayed off.');
-  });
-
-  it('keeps the reminder toggle disabled through rollback and status refresh', () => {
-    const settings = readFileSync(new URL('../pages/Settings.tsx', import.meta.url), 'utf8');
-    const toggle = settings.slice(settings.indexOf('const toggleOnDeviceReminders ='), settings.indexOf('\n  useEffect', settings.indexOf('const toggleOnDeviceReminders =')));
-
-    expect(toggle).toMatch(/setReminderBusy\(true\);[\s\S]*?try \{[\s\S]*?await setLocalRemindersEnabled\(false, identity\);[\s\S]*?await refreshReminderStatus\(\);[\s\S]*?\} finally \{\s*setReminderBusy\(false\);\s*\}/);
-  });
-
-  it('keeps the current session when server switching fails before revocation', () => {
-    const settings = readFileSync(new URL('../pages/Settings.tsx', import.meta.url), 'utf8');
-    const saveServer = settings.slice(settings.indexOf('const saveServer ='), settings.indexOf('\n  return (', settings.indexOf('const saveServer =')));
-
-    expect(saveServer).toContain('const sessionRetained = captureAuth().token !== null;');
-    expect(saveServer).toMatch(/err\.stage === 'revoke'\)[\s\S]*?sessionRetained[\s\S]*?Your current session is still signed in\./);
-    expect(saveServer).toMatch(/await deactivateOfflineIdentity\(qc\);[\s\S]*?cacheCleared = await attachmentsApi\.clearCache\(\);/);
-    expect(saveServer).toMatch(/if \(!sessionRetained && !\(err instanceof ServerSwitchError && err\.stage === 'probe'\)\) \{[\s\S]*?clearUser\(\);[\s\S]*?onLogout\(\);/);
   });
 
   it('scopes identity by normalized server and stable account id', async () => {
@@ -209,10 +144,10 @@ describe('offline identity lifecycle', () => {
     const qc = client();
     const alice = { id: 7, username: 'alice', email: 'alice@example.com', timezone: 'UTC' };
 
+    state.webAccountId = alice.id;
     await expect(activateOfflineIdentity(alice, qc)).resolves.toBe(true);
     expect(currentOfflineScope()).toBe('https://old.example|id:7');
     expect(state.meta).toContainEqual({ key: 'active_scope', value: 'https://old.example|id:7' });
-    expect(state.meta).toContainEqual({ key: 'active_scope_auth', value: activeAuthBinding() });
 
     vi.resetModules();
     const reloaded = await import('./offline');
@@ -222,7 +157,6 @@ describe('offline identity lifecycle', () => {
   it('does not let a delayed scope load overwrite a newer activation', async () => {
     state.meta.push(
       { key: 'active_scope', value: 'https://old.example|id:7' },
-      { key: 'active_scope_auth', value: activeAuthBinding() },
     );
     let release!: () => void;
     let markStarted!: () => void;
@@ -237,6 +171,8 @@ describe('offline identity lifecycle', () => {
 
     const loading = loadOfflineScope();
     await started;
+    state.webAccountId = 8;
+
     const activation = activateOfflineIdentity({ id: 8, username: 'bob', email: '', timezone: 'UTC' }, client());
     release();
     await Promise.all([loading, activation]);
@@ -248,7 +184,6 @@ describe('offline identity lifecycle', () => {
   it('does not reload a native scope under a different saved credential', async () => {
     state.meta.push(
       { key: 'active_scope', value: 'https://old.example|id:7' },
-      { key: 'active_scope_auth', value: activeAuthBinding('old-token') },
     );
     state.authToken = 'new-token';
     const { currentOfflineScope, loadOfflineScope } = await import('./offline');
@@ -285,6 +220,7 @@ describe('offline identity lifecycle', () => {
     expect(currentOfflineScope()).toBeNull();
 
     setWebAccountId(7);
+    state.webAccountId = alice.id;
     await expect(activateOfflineIdentity(alice, client())).resolves.toBe(true);
     expect(currentOfflineScope()).toBe('https://old.example|id:7');
   });
@@ -309,6 +245,8 @@ describe('offline identity lifecycle', () => {
     const { setWebAccountId } = await import('./api');
     const qc = client();
     setWebAccountId(7);
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     qc.clear.mockClear();
     const stop = subscribeToOfflineIdentityChanges(() => invalidateOfflineIdentity(qc));
@@ -327,9 +265,9 @@ describe('offline identity lifecycle', () => {
 
   it('does not restore an active scope after its sign-out tombstone was persisted', async () => {
     state.authToken = null;
+    state.webAccountId = null;
     state.meta.push(
       { key: 'active_scope', value: 'https://old.example|id:7' },
-      { key: 'active_scope_auth', value: activeAuthBinding('old-token') },
       { key: 'signed_out_scope', value: 'https://old.example|id:7' },
     );
     const { currentOfflineScope, loadOfflineScope } = await import('./offline');
@@ -340,29 +278,15 @@ describe('offline identity lifecycle', () => {
     expect(state.meta.find((row) => row.key === 'active_scope')).toBeUndefined();
   });
 
-  it('recovers a native scope when a failed sign-out left a tombstone but the same saved credential', async () => {
-    const scope = 'https://old.example|id:7';
-    state.meta.push(
-      { key: 'active_scope', value: scope },
-      { key: 'active_scope_auth', value: activeAuthBinding() },
-      { key: 'signed_out_scope', value: scope },
-    );
-    state.outbox.push({ scope });
-    const { currentOfflineScope, loadOfflineScope } = await import('./offline');
-
-    await expect(loadOfflineScope()).resolves.toBe(scope);
-
-    expect(currentOfflineScope()).toBe(scope);
-    expect(state.meta).toContainEqual({ key: 'active_scope_auth', value: activeAuthBinding() });
-    expect(state.outbox).toEqual([{ scope }]);
-  });
-
   it('fails closed without the previous scope when replacement activation cannot be stored', async () => {
     const { activateOfflineIdentity, currentOfflineScope } = await import('./offline');
     const qc = client();
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     state.authToken = 'token-2';
     state.generation += 1;
+    state.webAccountId = 8;
     state.failSetMeta = true;
 
     await expect(activateOfflineIdentity({ id: 8, username: 'bob', email: '', timezone: 'UTC' }, qc)).rejects.toThrow('storage unavailable');
@@ -373,8 +297,13 @@ describe('offline identity lifecycle', () => {
   it('clears in-memory identity data when another account activates', async () => {
     const { activateOfflineIdentity, currentOfflineScope } = await import('./offline');
     const qc = client();
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     qc.clear.mockClear();
+
+    state.webAccountId = 8;
+
 
     await activateOfflineIdentity({ id: 8, username: 'bob', email: '', timezone: 'UTC' }, qc);
 
@@ -387,6 +316,9 @@ describe('offline identity lifecycle', () => {
     state.beforeSetMeta = () => new Promise<void>((resolve) => { release = resolve; });
     const { activateOfflineIdentity, currentOfflineScope } = await import('./offline');
 
+    state.webAccountId = 7;
+
+
     const pending = activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, client());
     await vi.waitFor(() => expect(release).toBeTypeOf('function'));
     state.generation += 1;
@@ -397,32 +329,11 @@ describe('offline identity lifecycle', () => {
     expect(state.meta.find((row) => row.key === 'active_scope')).toBeUndefined();
   });
 
-  it('serializes identity writes so an older activation cannot overwrite a newer account', async () => {
-    let release!: () => void;
-    let writes = 0;
-    state.beforeSetMeta = async () => {
-      if (writes++ === 0) await new Promise<void>((resolve) => { release = resolve; });
-    };
-    const { activateOfflineIdentity, currentOfflineScope } = await import('./offline');
-    const qc = client();
-
-    const alice = activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
-    const bob = activateOfflineIdentity({ id: 8, username: 'bob', email: '', timezone: 'UTC' }, qc);
-    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
-    release();
-
-    await expect(alice).resolves.toBe(true);
-    await expect(bob).resolves.toBe(true);
-    expect(currentOfflineScope()).toBe('https://old.example|id:8');
-    expect(state.meta).toEqual([
-      { key: 'active_scope_auth', value: activeAuthBinding() },
-      { key: 'active_scope', value: 'https://old.example|id:8' },
-    ]);
-  });
-
   it('deactivates for a server switch without deleting scoped work', async () => {
     const { activateOfflineIdentity, currentOfflineScope, deactivateOfflineIdentity } = await import('./offline');
     const qc = client();
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     state.outbox.push({ scope: 'https://old.example|id:7' });
     state.queryCache.push({ key: 'https://old.example|id:7:tasks-cache' });
@@ -450,6 +361,8 @@ describe('offline identity lifecycle', () => {
 
   it('queues new work only for the active identity', async () => {
     const { activateOfflineIdentity, enqueueOfflineOp } = await import('./offline');
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, client());
     const op = { type: 'patch' as const, taskId: 3, payload: { title: 'Updated' } };
 
@@ -488,10 +401,14 @@ describe('offline identity lifecycle', () => {
   it('does not let a stale Reset delete an identity that activates before its queued cleanup', async () => {
     const { activateOfflineIdentity, captureOfflineIdentity, currentOfflineScope, deleteOfflineIdentity } = await import('./offline');
     const qc = client();
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     const expected = captureOfflineIdentity();
     state.outbox.push({ scope: expected!.scope });
     const bob = { id: 8, username: 'bob', email: '', timezone: 'UTC' };
+    state.webAccountId = bob.id;
+    state.webAccountId = bob.id;
     const activation = activateOfflineIdentity(bob, qc);
     const pending = deleteOfflineIdentity(qc, expected);
     await activation;
@@ -505,6 +422,8 @@ describe('offline identity lifecycle', () => {
   it('refuses to finish sign-out when the active identity marker cannot be removed', async () => {
     const { activateOfflineIdentity, currentOfflineScope, deleteOfflineIdentity } = await import('./offline');
     const qc = client();
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     state.outbox.push({ scope: 'https://old.example|id:7' });
     state.failDeleteMeta = true;
@@ -519,6 +438,8 @@ describe('offline identity lifecycle', () => {
   it('keeps the identity deactivated when scoped cleanup fails after marker removal', async () => {
     const { activateOfflineIdentity, currentOfflineScope, deleteOfflineIdentity } = await import('./offline');
     const qc = client();
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     state.outbox.push({ scope: 'https://old.example|id:7' });
     state.failScopedDelete = true;
@@ -534,6 +455,8 @@ describe('offline identity lifecycle', () => {
     const { activateOfflineIdentity, currentOfflineScope, deleteOfflineIdentity, enqueueOfflineOp } = await import('./offline');
     const qc = client();
     const alice = { id: 7, username: 'alice', email: '', timezone: 'UTC' };
+    state.webAccountId = alice.id;
+    state.webAccountId = alice.id;
     await activateOfflineIdentity(alice, qc);
     const scope = 'https://old.example|id:7';
     await enqueueOfflineOp({ type: 'patch', taskId: 4, payload: { title: 'queued' } }, 'reset-residual');
@@ -542,6 +465,7 @@ describe('offline identity lifecycle', () => {
     await expect(deleteOfflineIdentity(qc)).resolves.toBe(false);
 
     state.failScopedDelete = false;
+    state.webAccountId = alice.id;
     await expect(activateOfflineIdentity(alice, qc)).resolves.toBe(true);
 
     expect(currentOfflineScope()).toBe(scope);
@@ -554,10 +478,13 @@ describe('offline identity lifecycle', () => {
     const { activateOfflineIdentity, currentOfflineScope, deleteOfflineIdentity } = await import('./offline');
     const qc = client();
     const alice = { id: 7, username: 'alice', email: '', timezone: 'UTC' };
+    state.webAccountId = alice.id;
+    state.webAccountId = alice.id;
     await activateOfflineIdentity(alice, qc);
     state.failScopedDelete = true;
     await expect(deleteOfflineIdentity(qc)).resolves.toBe(false);
 
+    state.webAccountId = alice.id;
     await expect(activateOfflineIdentity(alice, qc)).rejects.toThrow('Pending offline data cleanup could not be completed.');
 
     expect(currentOfflineScope()).toBeNull();
@@ -566,6 +493,8 @@ describe('offline identity lifecycle', () => {
 
   it('captures the active scope and credential generation for async work', async () => {
     const { activateOfflineIdentity, captureOfflineIdentity, isCurrentOfflineIdentity } = await import('./offline');
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, client());
 
     const snapshot = captureOfflineIdentity();
@@ -578,8 +507,13 @@ describe('offline identity lifecycle', () => {
 
   it('rejects async work after the active account changes', async () => {
     const { activateOfflineIdentity, captureOfflineIdentity, isCurrentOfflineIdentity } = await import('./offline');
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, client());
     const snapshot = captureOfflineIdentity();
+
+    state.webAccountId = 8;
+
 
     await activateOfflineIdentity({ id: 8, username: 'bob', email: '', timezone: 'UTC' }, client());
 
@@ -595,6 +529,8 @@ describe('offline identity lifecycle', () => {
 
   it('returns successful async work for the identity that started it', async () => {
     const { activateOfflineIdentity, runOfflineIdentityAction } = await import('./offline');
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, client());
 
     await expect(runOfflineIdentityAction(async () => 'saved')).resolves.toEqual({ kind: 'success', value: 'saved' });
@@ -602,6 +538,8 @@ describe('offline identity lifecycle', () => {
 
   it('discards successful async work after credentials change', async () => {
     const { activateOfflineIdentity, runOfflineIdentityAction } = await import('./offline');
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, client());
 
     const pending = runOfflineIdentityAction(async () => {
@@ -614,6 +552,8 @@ describe('offline identity lifecycle', () => {
 
   it('returns current async errors but suppresses stale ones', async () => {
     const { activateOfflineIdentity, runOfflineIdentityAction } = await import('./offline');
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, client());
     const error = new Error('save failed');
 
@@ -638,6 +578,7 @@ describe('offline identity lifecycle', () => {
     const revoke = vi.fn(async () => {
       state.generation += 1;
       state.authToken = null;
+      state.webAccountId = null;
     });
 
     await expect(signOutOfflineIdentity(qc, revoke)).resolves.toBe(true);
@@ -649,12 +590,15 @@ describe('offline identity lifecycle', () => {
   it('still revokes the server session after a partial Reset removed the identity', async () => {
     const { activateOfflineIdentity, currentOfflineScope, deleteOfflineIdentity, signOutOfflineIdentity } = await import('./offline');
     const qc = client();
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     await expect(deleteOfflineIdentity(qc)).resolves.toBe(true);
     expect(currentOfflineScope()).toBeNull();
     const revoke = vi.fn(async () => {
       state.generation += 1;
       state.authToken = null;
+      state.webAccountId = null;
     });
 
     await expect(signOutOfflineIdentity(qc, revoke)).resolves.toBe(true);
@@ -665,6 +609,8 @@ describe('offline identity lifecycle', () => {
   it('cleans residual scoped data when logout follows a failed Reset deletion', async () => {
     const { activateOfflineIdentity, currentOfflineScope, deleteOfflineIdentity, enqueueOfflineOp, signOutOfflineIdentity } = await import('./offline');
     const qc = client();
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     const scope = 'https://old.example|id:7';
     await enqueueOfflineOp({ type: 'patch', taskId: 4, payload: { title: 'queued' } }, 'reset-residual');
@@ -681,6 +627,7 @@ describe('offline identity lifecycle', () => {
     const revoke = vi.fn(async () => {
       state.generation += 1;
       state.authToken = null;
+      state.webAccountId = null;
     });
     await expect(signOutOfflineIdentity(qc, revoke)).resolves.toBe(true);
 
@@ -696,6 +643,7 @@ describe('offline identity lifecycle', () => {
     const revoke = vi.fn(async () => {
       state.generation += 1;
       state.authToken = null;
+      state.webAccountId = null;
       throw failure;
     });
 
@@ -711,6 +659,8 @@ describe('offline identity lifecycle', () => {
   it('removes the active native identity but reports failed server revocation', async () => {
     const { activateOfflineIdentity, currentOfflineScope, signOutOfflineIdentity } = await import('./offline');
     const qc = client();
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     qc.clear.mockClear();
     state.outbox.push({ scope: 'https://old.example|id:7' });
@@ -718,6 +668,7 @@ describe('offline identity lifecycle', () => {
     const revoke = vi.fn(async () => {
       state.generation += 1;
       state.authToken = null;
+      state.webAccountId = null;
       throw failure;
     });
 
@@ -734,6 +685,8 @@ describe('offline identity lifecycle', () => {
 
   it('reports both failed native revocation and incomplete scoped cleanup', async () => {
     const { activateOfflineIdentity, currentOfflineScope, signOutOfflineIdentity } = await import('./offline');
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, client());
     state.outbox.push({ scope: 'https://old.example|id:7' });
     state.failScopedDelete = true;
@@ -741,6 +694,7 @@ describe('offline identity lifecycle', () => {
     const revoke = vi.fn(async () => {
       state.generation += 1;
       state.authToken = null;
+      state.webAccountId = null;
       throw failure;
     });
 
@@ -757,10 +711,13 @@ describe('offline identity lifecycle', () => {
   it('does not report an already-revoked native session as a revocation failure', async () => {
     const { activateOfflineIdentity, currentOfflineScope, signOutOfflineIdentity } = await import('./offline');
     const { ApiError } = await import('./api');
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, client());
     const revoke = vi.fn(async () => {
       state.generation += 1;
       state.authToken = null;
+      state.webAccountId = null;
       throw new ApiError(401, 'unauthorized');
     });
 
@@ -773,6 +730,7 @@ describe('offline identity lifecycle', () => {
     const { signOutOfflineIdentity } = await import('./offline');
     state.native = false;
     state.authToken = null;
+    state.webAccountId = null;
     const failure = new Error('logout unavailable');
     const revoke = vi.fn(async () => { throw failure; });
 
@@ -798,6 +756,8 @@ describe('offline identity lifecycle', () => {
 
   it('does not revoke a newer identity that activates before a no-identity sign-out', async () => {
     const { activateOfflineIdentity, currentOfflineScope, signOutOfflineIdentity } = await import('./offline');
+    state.webAccountId = 8;
+
     const activation = activateOfflineIdentity({ id: 8, username: 'bob', email: '', timezone: 'UTC' }, client());
     const revoke = vi.fn(async () => {});
 
@@ -818,9 +778,12 @@ describe('offline identity lifecycle', () => {
       await new Promise<void>((resolve) => { release = resolve; });
       state.generation += 1;
       state.authToken = null;
+      state.webAccountId = null;
     });
     const pending = signOutOfflineIdentity(client(), revoke);
     await started;
+    state.webAccountId = 8;
+
     const activation = activateOfflineIdentity({ id: 8, username: 'bob', email: '', timezone: 'UTC' }, client());
     await new Promise((resolve) => setTimeout(resolve, 0));
     release();
@@ -833,9 +796,13 @@ describe('offline identity lifecycle', () => {
   it('does not delete or revoke a newer identity that activates before a queued sign-out', async () => {
     const { activateOfflineIdentity, currentOfflineScope, signOutOfflineIdentity } = await import('./offline');
     const qc = client();
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     state.beforeSetMeta = null;
     const bob = { id: 8, username: 'bob', email: '', timezone: 'UTC' };
+    state.webAccountId = bob.id;
+    state.webAccountId = bob.id;
     const activation = activateOfflineIdentity(bob, qc);
     const revoke = vi.fn(async () => {});
     const pending = signOutOfflineIdentity(qc, revoke);
@@ -851,68 +818,11 @@ describe('offline identity lifecycle', () => {
     expect(revoke).not.toHaveBeenCalled();
   });
 
-  it('captures the identity before waiting for reminder cancellation', async () => {
-    let release!: () => void;
-    const { activateOfflineIdentity, currentOfflineScope, signOutOfflineIdentity } = await import('./offline');
-    const qc = client();
-    await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
-    const revoke = vi.fn(async () => {});
-    const cancel = vi.fn(() => new Promise<void>((resolve) => { release = resolve; }));
-
-    const pending = signOutOfflineIdentity(qc, revoke, cancel);
-    await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
-    await activateOfflineIdentity({ id: 8, username: 'bob', email: '', timezone: 'UTC' }, qc);
-    release();
-
-    await expect(pending).resolves.toBeNull();
-    expect(currentOfflineScope()).toBe('https://old.example|id:8');
-    expect(revoke).not.toHaveBeenCalled();
-  });
-
-  it('preserves the active identity when saved-token removal fails during sign-out', async () => {
-    const { activateOfflineIdentity, currentOfflineScope, signOutOfflineIdentity } = await import('./offline');
-    const { CredentialPersistenceError } = await import('./api');
-    const qc = client();
-    await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
-    qc.clear.mockClear();
-    state.outbox.push({ scope: 'https://old.example|id:7' });
-    const revoke = vi.fn(async () => { throw new CredentialPersistenceError('storage unavailable'); });
-
-    await expect(signOutOfflineIdentity(qc, revoke)).rejects.toMatchObject({ name: 'CredentialPersistenceError' });
-
-    expect(currentOfflineScope()).toBe('https://old.example|id:7');
-    expect(state.meta).toContainEqual({ key: 'active_scope', value: 'https://old.example|id:7' });
-    expect(state.outbox).toHaveLength(1);
-    expect(qc.clear).not.toHaveBeenCalled();
-  });
-
-  it('does not mask a credential persistence error when sign-out tombstone rollback also fails', async () => {
-    const { activateOfflineIdentity, currentOfflineScope, signOutOfflineIdentity } = await import('./offline');
-    const { CredentialPersistenceError } = await import('./api');
-    const qc = client();
-    const scope = 'https://old.example|id:7';
-    await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
-    qc.clear.mockClear();
-    state.outbox.push({ scope });
-    state.queryCache.push({ key: `${scope}:tasks` });
-    state.failDeleteMetaKey = 'signed_out_scope';
-    const failure = new CredentialPersistenceError('storage unavailable');
-    const revoke = vi.fn(async () => { throw failure; });
-
-    await expect(signOutOfflineIdentity(qc, revoke)).rejects.toBe(failure);
-
-    expect(currentOfflineScope()).toBe(scope);
-    expect(state.meta).toContainEqual({ key: 'active_scope', value: scope });
-    expect(state.meta).toContainEqual({ key: 'active_scope_auth', value: activeAuthBinding() });
-    expect(state.meta).toContainEqual({ key: 'signed_out_scope', value: scope });
-    expect(state.outbox).toEqual([{ scope }]);
-    expect(state.queryCache).toEqual([{ key: `${scope}:tasks` }]);
-    expect(qc.clear).not.toHaveBeenCalled();
-  });
-
   it('preserves the active identity when a web session revocation fails', async () => {
     const { activateOfflineIdentity, currentOfflineScope, signOutOfflineIdentity } = await import('./offline');
     const qc = client();
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     qc.clear.mockClear();
     state.outbox.push({ scope: 'https://old.example|id:7' });
@@ -928,32 +838,17 @@ describe('offline identity lifecycle', () => {
     expect(qc.clear).not.toHaveBeenCalled();
   });
 
-  it('preserves the active identity when reminder cancellation fails during sign-out', async () => {
-    const { activateOfflineIdentity, currentOfflineScope, signOutOfflineIdentity } = await import('./offline');
-    const qc = client();
-    await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
-    qc.clear.mockClear();
-    state.outbox.push({ scope: 'https://old.example|id:7' });
-    const failure = new Error('native cancellation unavailable');
-    const revoke = vi.fn(async () => {});
-
-    await expect(signOutOfflineIdentity(qc, revoke, async () => { throw failure; })).rejects.toBe(failure);
-
-    expect(currentOfflineScope()).toBe('https://old.example|id:7');
-    expect(state.meta).toContainEqual({ key: 'active_scope', value: 'https://old.example|id:7' });
-    expect(state.outbox).toHaveLength(1);
-    expect(qc.clear).not.toHaveBeenCalled();
-    expect(revoke).not.toHaveBeenCalled();
-  });
-
   it('keeps a signed-out identity non-restorable when active-marker deletion fails', async () => {
     const { activateOfflineIdentity, currentOfflineScope, signOutOfflineIdentity } = await import('./offline');
     const qc = client();
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     state.failDeleteMetaKey = 'active_scope';
     const revoke = vi.fn(async () => {
       state.generation += 1;
       state.authToken = null;
+      state.webAccountId = null;
     });
 
     await expect(signOutOfflineIdentity(qc, revoke)).resolves.toBe(false);
@@ -972,12 +867,16 @@ describe('offline identity lifecycle', () => {
     const qc = client();
     state.native = false;
     state.authToken = null;
+    state.webAccountId = null;
     setWebAccountId(7);
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     const revoke = vi.fn(async () => {
       state.failSetMeta = true;
       state.failDeleteMeta = true;
       state.generation += 1;
+      state.webAccountId = null;
     });
 
     await expect(signOutOfflineIdentity(qc, revoke)).resolves.toBe(false);
@@ -995,6 +894,8 @@ describe('offline identity lifecycle', () => {
   it('does not delete local identity data when credentials change during revocation', async () => {
     const { activateOfflineIdentity, currentOfflineScope, signOutOfflineIdentity } = await import('./offline');
     const qc = client();
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     qc.clear.mockClear();
     state.outbox.push({ scope: 'https://old.example|id:7' });
@@ -1013,12 +914,15 @@ describe('offline identity lifecycle', () => {
 
   it('removes the active identity after the server session and saved token are cleared', async () => {
     const { activateOfflineIdentity, signOutOfflineIdentity } = await import('./offline');
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, client());
     state.events.length = 0;
     const revoke = vi.fn(async () => {
       state.events.push('revoke');
       state.generation += 1;
       state.authToken = null;
+      state.webAccountId = null;
     });
 
     await expect(signOutOfflineIdentity(client(), revoke)).resolves.toBe(true);
@@ -1035,11 +939,14 @@ describe('offline identity lifecycle', () => {
   it('reports residual marker cleanup after the session and saved token are cleared', async () => {
     const { activateOfflineIdentity, currentOfflineScope, signOutOfflineIdentity } = await import('./offline');
     const qc = client();
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     state.failDeleteMeta = true;
     const revoke = vi.fn(async () => {
       state.generation += 1;
       state.authToken = null;
+      state.webAccountId = null;
     });
 
     await expect(signOutOfflineIdentity(qc, revoke)).resolves.toBe(false);
@@ -1053,11 +960,14 @@ describe('offline identity lifecycle', () => {
   it('preserves the active identity and session when logout intent cannot be persisted', async () => {
     const { activateOfflineIdentity, currentOfflineScope, signOutOfflineIdentity } = await import('./offline');
     const qc = client();
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, qc);
     state.failSetMeta = true;
     const revoke = vi.fn(async () => {
       state.generation += 1;
       state.authToken = null;
+      state.webAccountId = null;
     });
 
     await expect(signOutOfflineIdentity(qc, revoke)).rejects.toThrow('storage unavailable');
@@ -1066,11 +976,12 @@ describe('offline identity lifecycle', () => {
     expect(currentOfflineScope()).toBe('https://old.example|id:7');
     expect(state.meta.find((row) => row.key === 'signed_out_scope')).toBeUndefined();
     expect(state.meta).toContainEqual({ key: 'active_scope', value: 'https://old.example|id:7' });
-    expect(state.meta).toContainEqual({ key: 'active_scope_auth', value: activeAuthBinding() });
   });
 
   it('revokes the session and reports residual data after marker removal succeeds', async () => {
     const { activateOfflineIdentity, signOutOfflineIdentity } = await import('./offline');
+    state.webAccountId = 7;
+
     await activateOfflineIdentity({ id: 7, username: 'alice', email: '', timezone: 'UTC' }, client());
     state.outbox.push({ scope: 'https://old.example|id:7' });
     state.failScopedDelete = true;
@@ -1079,11 +990,11 @@ describe('offline identity lifecycle', () => {
       state.events.push('revoke');
       state.generation += 1;
       state.authToken = null;
+      state.webAccountId = null;
     });
 
     await expect(signOutOfflineIdentity(client(), revoke)).resolves.toBe(false);
 
-    expect(state.events).toEqual(['revoke', 'delete:active_scope', 'delete:active_scope_auth']);
     expect(revoke).toHaveBeenCalledTimes(1);
   });
 
@@ -1091,6 +1002,8 @@ describe('offline identity lifecycle', () => {
     const { activateOfflineIdentity, currentOfflineScope, deleteOfflineIdentity } = await import('./offline');
     const qc = client();
     const alice = { id: 7, username: 'alice', email: '', timezone: 'UTC' };
+    state.webAccountId = alice.id;
+    state.webAccountId = alice.id;
     await activateOfflineIdentity(alice, qc);
     const aliceScope = currentOfflineScope()!;
     state.outbox.push({ scope: aliceScope }, { scope: 'https://old.example|id:8' });

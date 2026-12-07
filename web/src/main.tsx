@@ -5,9 +5,8 @@ import { App } from './App';
 import { ThemeProvider } from './lib/settings';
 import { UserProvider } from './lib/user';
 import { createQueryClient, restoreCache } from './lib/query';
-import { api, initNativeApi, setWebAccountId } from './lib/api';
+import { api, setWebAccountId } from './lib/api';
 import { loadOfflineScope } from './lib/offline';
-import { isNative } from './lib/native';
 import '@fontsource/instrument-sans/400.css';
 import '@fontsource/instrument-sans/500.css';
 import '@fontsource/instrument-sans/600.css';
@@ -34,27 +33,19 @@ function render() {
 }
 
 async function boot() {
-  await initNativeApi();
-  // The service worker must never register inside the Capacitor WebView: a
-  // cached app shell from a previous install otherwise masks the real bundle.
   // Only a built app gets a service worker: registering one from the dev server
   // leaves a cached shell on the origin that masks every later change.
-  if (!isNative() && import.meta.env.PROD) {
+  if (import.meta.env.PROD) {
     const { registerSW } = await import('virtual:pwa-register');
     registerSW({ immediate: true });
   }
-  if (isNative()) {
+  const state = await api.authState().catch(() => null);
+  const accountId = state && !('_offline' in state) ? Number(state.user?.id) : 0;
+  if (state && !('_offline' in state) && state.authed && Number.isSafeInteger(accountId) && accountId > 0) {
+    setWebAccountId(accountId);
     await loadOfflineScope().catch(() => null);
-    await restoreCache(qc);
-  } else {
-    const state = await api.authState().catch(() => null);
-    const accountId = state && !('_offline' in state) ? Number(state.user?.id) : 0;
-    if (state && !('_offline' in state) && state.authed && Number.isSafeInteger(accountId) && accountId > 0) {
-      setWebAccountId(accountId);
-      await loadOfflineScope().catch(() => null);
-    }
-    await restoreCache(qc);
   }
+  await restoreCache(qc);
   render();
 }
 

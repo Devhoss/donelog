@@ -1,27 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const native = vi.hoisted(() => ({
-  isNative: vi.fn(() => true),
-  deviceLabel: vi.fn(() => 'Android app'),
-  readStoredServerUrl: vi.fn(async () => null),
-  readStoredToken: vi.fn(async () => null),
-  writeStoredServerUrl: vi.fn(async () => {}),
-  writeStoredToken: vi.fn(async (_token: string | null) => {}),
-}));
-
-vi.mock('./native', () => native);
-
-import { authHeaders, setAuthToken, setUnauthorizedHandler, setWebAccountId } from './api';
+import { captureAuth, getApiBase, setApiBase, setUnauthorizedHandler, setWebAccountId } from './api';
 import { openEventStream } from './events';
 
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('window', { setTimeout, clearTimeout });
   vi.clearAllMocks();
-  native.isNative.mockReturnValue(true);
-  native.writeStoredToken.mockReset();
-  native.writeStoredToken.mockImplementation(async () => {});
-  setAuthToken(null);
   setWebAccountId(null);
   setUnauthorizedHandler(null);
 });
@@ -29,14 +14,12 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
-  setAuthToken(null);
   setWebAccountId(null);
   setUnauthorizedHandler(null);
 });
 
 describe('web event stream authentication', () => {
   it('streams with the cookie session and verified account header', async () => {
-    native.isNative.mockReturnValue(false);
     setWebAccountId(7);
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     const stream = new ReadableStream<Uint8Array>({ start(value) { controller = value; } });
@@ -64,9 +47,9 @@ describe('web event stream authentication', () => {
   });
 });
 
-describe('native event stream authentication', () => {
+describe('event stream credential fencing', () => {
   it('revokes credentials and stops reconnecting after a current 401', async () => {
-    setAuthToken('revoked-token');
+    setWebAccountId(7);
     const unauthorized = vi.fn();
     setUnauthorizedHandler(unauthorized);
     const fetchMock = vi.fn(async () => new Response('unauthorized', { status: 401 }));
@@ -75,9 +58,8 @@ describe('native event stream authentication', () => {
 
     try {
       await vi.advanceTimersByTimeAsync(0);
-      expect(authHeaders()).toEqual({});
+      expect(captureAuth().webAccountId).toBeNull();
       await vi.advanceTimersByTimeAsync(0);
-      expect(native.writeStoredToken).toHaveBeenCalledWith(null);
       expect(unauthorized).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(5000);
       expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -90,13 +72,13 @@ describe('native event stream authentication', () => {
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     const stream = new ReadableStream<Uint8Array>({ start(value) { controller = value; } });
     vi.stubGlobal('fetch', vi.fn(async () => new Response(stream, { status: 200 })));
-    setAuthToken('old-account-token');
+    setWebAccountId(7);
     const onChange = vi.fn();
     const stop = openEventStream(onChange);
 
     try {
       await vi.advanceTimersByTimeAsync(0);
-      setAuthToken('new-account-token');
+      setWebAccountId(8);
       controller.enqueue(new TextEncoder().encode('event: tasks_changed\ndata: {}\n\n'));
       await vi.advanceTimersByTimeAsync(0);
 
@@ -114,21 +96,22 @@ describe('native event stream authentication', () => {
       .mockImplementationOnce(() => oldResponse)
       .mockImplementationOnce(async () => new Response(new ReadableStream({ start(controller) { controller.close(); } })));
     vi.stubGlobal('fetch', fetchMock);
-    setAuthToken('revoked-token');
+    setWebAccountId(7);
     const unauthorized = vi.fn();
     setUnauthorizedHandler(unauthorized);
     const stop = openEventStream(vi.fn());
 
     try {
-      setAuthToken('fresh-token');
+      setApiBase(getApiBase());
+      setWebAccountId(8);
       finishOldRequest(new Response('unauthorized', { status: 401 }));
       await vi.advanceTimersByTimeAsync(0);
-      expect(authHeaders()).toEqual({ Authorization: 'Bearer fresh-token' });
+      expect(captureAuth().webAccountId).toBe(8);
       expect(unauthorized).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(5000);
       expect(fetchMock).toHaveBeenCalledTimes(2);
-      expect(fetchMock.mock.calls[1][1]?.headers).toMatchObject({ Authorization: 'Bearer fresh-token' });
+      expect(fetchMock.mock.calls[1][1]?.headers).toMatchObject({ 'X-Donelog-Account-ID': '8' });
     } finally {
       stop();
     }

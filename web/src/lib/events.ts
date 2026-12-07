@@ -1,6 +1,6 @@
 import { captureAuth, eventsUrl, isAuthCurrent, noteStatus, requestInit } from './api';
 
-// EventSource cannot send the web account header or the native bearer token.
+// EventSource cannot send the account header that fences concurrent tabs.
 export function openEventStream(onChange: () => void): () => void {
   let closed = false;
   let controller: AbortController | null = null;
@@ -8,7 +8,7 @@ export function openEventStream(onChange: () => void): () => void {
 
   const hasCredential = () => {
     const auth = captureAuth();
-    return auth.native ? Boolean(auth.token) : auth.webAccountId !== null;
+    return auth.webAccountId !== null;
   };
 
   const scheduleReconnect = () => {

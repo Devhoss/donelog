@@ -15,7 +15,7 @@ docs-private
 .gemini
 .freebuff
 .cloud-attachments
-web/android
+mobile
 web/coverage
 web/test-results
 web/playwright-report

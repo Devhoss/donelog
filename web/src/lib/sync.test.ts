@@ -5,16 +5,6 @@ import type { Task } from './types';
 
 interface TestOutboxEntry extends OutboxEntry {}
 
-const native = vi.hoisted(() => ({
-  isNative: vi.fn(() => true),
-  deviceLabel: vi.fn(() => 'Android app'),
-  readStoredServerUrl: vi.fn(async () => null),
-  readStoredToken: vi.fn(async () => null),
-  writeStoredServerUrl: vi.fn(async () => {}),
-  writeStoredToken: vi.fn(async (_token: string | null) => {}),
-  writeStoredTokenWrite: vi.fn(async (_marker: string | null) => {}),
-}));
-
 const offline = vi.hoisted(() => ({
   scope: null as string | null,
   entries: [] as TestOutboxEntry[],
@@ -29,7 +19,6 @@ const cache = vi.hoisted(() => ({
   }),
 }));
 
-vi.mock('./native', () => native);
 vi.mock('./offline', () => ({ currentOfflineScope: vi.fn(() => offline.scope) }));
 vi.mock('./events', () => ({ openEventStream: vi.fn(() => vi.fn()) }));
 vi.mock('./query', () => ({ schedulePersist: vi.fn(), persistCacheAndSeq: cache.persistCacheAndSeq }));
@@ -45,16 +34,34 @@ vi.mock('./db', () => ({
   enqueueOutbox: vi.fn(async () => 1),
 }));
 
-import { api, authHeaders, setAuthToken, setUnauthorizedHandler, setWebAccountId } from './api';
+import { api, captureAuth, clearCurrentCredentials, setUnauthorizedHandler, setWebAccountId } from './api';
 import { applyDelta, replayOutbox, syncNow } from './sync';
 import { persistCacheAndSeq, schedulePersist } from './query';
 import { getLastSeq, listOutbox, removeOutbox } from './db';
+import { currentOfflineScope } from './offline';
 
 const SCOPE = 'https://server.example|id:7';
 const OTHER_SCOPE = 'https://server.example|id:8';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+// The web client verifies the cookie account before replaying queued work, so
+// every stubbed transport answers that probe for the active account.
+type FetchMock = (href: any, init?: RequestInit) => Promise<Response>;
+
+function stubFetch(mock: FetchMock, probe = true) {
+  return vi.stubGlobal('fetch', probe ? withAccount(mock) : mock);
+}
+
+function withAccount(mock: FetchMock) {
+  return vi.fn((href: RequestInfo | URL, init?: RequestInit) => {
+    if (!String(href).endsWith('/api/me')) return mock(href, init);
+    const scope = String(currentOfflineScope() ?? '');
+    const id = Number(scope.slice(scope.lastIndexOf('|id:') + 4)) || 7;
+    return Promise.resolve(jsonResponse({ user: { id, username: 'alice' } }));
+  });
 }
 
 function queued(overrides: Partial<OutboxEntry> = {}): OutboxEntry {
@@ -76,9 +83,7 @@ function deferred<T>() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  native.isNative.mockReturnValue(true);
-  setAuthToken(null);
-  setWebAccountId(null);
+  setWebAccountId(7);
   setUnauthorizedHandler(null);
   offline.scope = SCOPE;
   offline.entries = [queued()];
@@ -92,65 +97,54 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  setAuthToken(null);
   setWebAccountId(null);
   setUnauthorizedHandler(null);
 });
 
 describe('outbox replay after session revocation', () => {
-  it('keeps queued work on 401 and replays it after the next native sign-in', async () => {
+  it('keeps queued work on 401 and replays it after the next sign-in', async () => {
     const client = new QueryClient();
     const unauthorized = vi.fn();
-    const authorizations: Array<string | undefined> = [];
-    setAuthToken('revoked-token');
+    let revoked = true;
+    setWebAccountId(7);
     setUnauthorizedHandler(unauthorized);
-    vi.stubGlobal('fetch', vi.fn(async (href: string, init?: RequestInit) => {
+    stubFetch(vi.fn(async (href: string, init?: RequestInit) => {
       const path = String(href);
-      const headers = new Headers(init?.headers);
-      if (path.endsWith('api/login')) {
-        authorizations.push(headers.get('Authorization') ?? undefined);
-        return jsonResponse({ user: { id: 1, username: 'alice' }, token: 'fresh-token' });
-      }
+      const account = new Headers(init?.headers).get('X-Donelog-Account-ID');
+      if (path.endsWith('api/me')) return jsonResponse({ user: { id: 7, username: 'alice' } });
       if (path.endsWith('api/tasks')) {
-        authorizations.push(headers.get('Authorization') ?? undefined);
-        if (headers.get('Authorization') === 'Bearer revoked-token') {
-          return jsonResponse({ error: 'unauthorized' }, 401);
-        }
+        if (revoked || account === null) return jsonResponse({ error: 'unauthorized' }, 401);
         return jsonResponse({ task: { id: 9, title: 'Queued while offline' } });
       }
       throw new Error(`unexpected request: ${path}`);
-    }));
+    }), false);
 
     await replayOutbox(client);
 
     expect(offline.entries).toHaveLength(1);
-    expect(authHeaders()).toEqual({});
-    expect(native.writeStoredToken).toHaveBeenCalledWith(null);
+    expect(captureAuth().webAccountId).toBeNull();
     await vi.waitFor(() => expect(unauthorized).toHaveBeenCalledTimes(1));
 
-    await api.login('alice', 'new-password');
-    expect(authHeaders()).toEqual({ Authorization: 'Bearer fresh-token' });
-
+    revoked = false;
+    setWebAccountId(7);
     await replayOutbox(client);
 
     expect(offline.entries).toEqual([]);
-    expect(authorizations).toEqual(['Bearer revoked-token', undefined, 'Bearer fresh-token']);
     client.clear();
   });
 });
 
 describe('web outbox account verification', () => {
   it('verifies the cookie account before replaying the matching web scope', async () => {
-    native.isNative.mockReturnValue(false);
     setWebAccountId(7);
     const requests: Array<{ path: string; account: string | null }> = [];
-    vi.stubGlobal('fetch', vi.fn(async (href: string, init?: RequestInit) => {
+    stubFetch(vi.fn(async (href: string, init?: RequestInit) => {
       const path = String(href);
       requests.push({ path, account: new Headers(init?.headers).get('X-Donelog-Account-ID') });
       if (path.endsWith('api/me')) return jsonResponse({ user: { id: 7, username: 'alice' } });
       if (path.endsWith('api/tasks')) return jsonResponse({ task: { id: 9, title: 'Queued while offline' } });
       throw new Error(`unexpected request: ${path}`);
-    }));
+    }), false);
 
     await expect(replayOutbox(new QueryClient())).resolves.toBe(true);
 
@@ -162,10 +156,9 @@ describe('web outbox account verification', () => {
   });
 
   it('preserves queued work when the cookie belongs to another account', async () => {
-    native.isNative.mockReturnValue(false);
     setWebAccountId(7);
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => jsonResponse({ user: { id: 8, username: 'bob' } }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubFetch(fetchMock, false);
 
     await expect(replayOutbox(new QueryClient())).resolves.toBe(false);
 
@@ -176,10 +169,9 @@ describe('web outbox account verification', () => {
   });
 
   it('preserves queued work when the web session is revoked before replay', async () => {
-    native.isNative.mockReturnValue(false);
     setWebAccountId(7);
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => jsonResponse({ error: 'unauthorized' }, 401));
-    vi.stubGlobal('fetch', fetchMock);
+    stubFetch(fetchMock, false);
 
     await expect(replayOutbox(new QueryClient())).resolves.toBe(false);
 
@@ -198,7 +190,7 @@ describe('identity-scoped outbox replay', () => {
       queued({ id: 3, scope: undefined as unknown as string, client_op_id: 'legacy-op', op: { type: 'create-task', input: { title: 'Legacy work' } } }),
     ];
     const fetchMock = vi.fn(async () => jsonResponse({ task: { id: 9, title: 'Queued while offline' } }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubFetch(fetchMock);
 
     await replayOutbox(new QueryClient());
 
@@ -216,7 +208,7 @@ describe('identity-scoped outbox replay', () => {
       queued({ id: 5, client_op_id: 'skip-op', op: { type: 'transition', action: 'skip', taskId: 15, payload: {} } }),
     ];
     const requests: Array<{ path: string; body: unknown }> = [];
-    vi.stubGlobal('fetch', vi.fn(async (href: string, init?: RequestInit) => {
+    stubFetch(vi.fn(async (href: string, init?: RequestInit) => {
       requests.push({ path: String(href), body: JSON.parse(String(init?.body)) });
       return new Response(null, { status: 204 });
     }));
@@ -241,7 +233,7 @@ describe('identity-scoped outbox replay', () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({ error: 'invalid task' }, 400))
       .mockResolvedValueOnce(jsonResponse({ task: { id: 10, title: 'Later work' } }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubFetch(fetchMock);
 
     await replayOutbox(new QueryClient());
 
@@ -256,7 +248,7 @@ describe('identity-scoped outbox replay', () => {
       op: { type: 'reminder-ack', taskId: 11, remindAt: '2026-11-25T00:00:00Z', clientOpId: 'reminder-ack:11:1795564800' },
     })];
     const requests: Array<{ path: string; body: unknown }> = [];
-    vi.stubGlobal('fetch', vi.fn(async (href: string, init?: RequestInit) => {
+    stubFetch(vi.fn(async (href: string, init?: RequestInit) => {
       requests.push({ path: String(href), body: JSON.parse(String(init?.body)) });
       return jsonResponse({ ok: true });
     }));
@@ -273,7 +265,7 @@ describe('identity-scoped outbox replay', () => {
   it('does nothing without an active identity', async () => {
     offline.scope = null;
     const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
+    stubFetch(fetchMock);
 
     await expect(replayOutbox(new QueryClient())).resolves.toBe(false);
 
@@ -283,11 +275,11 @@ describe('identity-scoped outbox replay', () => {
 
   it('keeps the in-flight operation when credentials change before the scope does', async () => {
     const response = deferred<Response>();
-    vi.stubGlobal('fetch', vi.fn(() => response.promise));
+    stubFetch((vi.fn(() => response.promise)));
 
     const replay = replayOutbox(new QueryClient());
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    setAuthToken('account-b-token');
+    setWebAccountId(8);
     response.resolve(jsonResponse({ task: { id: 9, title: 'Queued while offline' } }));
 
     await expect(replay).resolves.toBe(false);
@@ -297,7 +289,7 @@ describe('identity-scoped outbox replay', () => {
 
   it('keeps the in-flight operation when the active identity changes', async () => {
     const response = deferred<Response>();
-    vi.stubGlobal('fetch', vi.fn(() => response.promise));
+    stubFetch((vi.fn(() => response.promise)));
 
     const replay = replayOutbox(new QueryClient());
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
@@ -314,11 +306,11 @@ describe('identity-scoped sync coalescing', () => {
   it.each([
     {
       changed: 'scope',
-      changeIdentity: () => { offline.scope = OTHER_SCOPE; },
+      changeIdentity: () => { offline.scope = OTHER_SCOPE; setWebAccountId(8); },
     },
     {
       changed: 'auth generation',
-      changeIdentity: () => setAuthToken('account-b-token'),
+      changeIdentity: () => { clearCurrentCredentials(); setWebAccountId(7); },
     },
   ])('starts a new sync when only the $changed changes during a delayed sync', async ({ changed, changeIdentity }) => {
     offline.entries = [];
@@ -341,7 +333,7 @@ describe('identity-scoped sync coalescing', () => {
     const fetchMock = vi.fn()
       .mockImplementationOnce(() => oldResponse.promise)
       .mockImplementationOnce(() => newResponse.promise);
-    vi.stubGlobal('fetch', fetchMock);
+    stubFetch(fetchMock);
     const client = new QueryClient();
     client.setQueryData(['tasks', 'all'], []);
 
@@ -387,12 +379,13 @@ describe('identity-scoped sync coalescing', () => {
     const fetchMock = vi.fn()
       .mockImplementationOnce(() => oldResponse.promise)
       .mockImplementationOnce(() => newResponse.promise);
-    vi.stubGlobal('fetch', fetchMock);
+    stubFetch(fetchMock);
     const client = new QueryClient();
 
     const oldSync = syncNow(client);
     await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     offline.scope = OTHER_SCOPE;
+    setWebAccountId(8);
     const newSync = syncNow(client);
     let coalesced: Promise<void> | undefined;
 
@@ -435,7 +428,7 @@ describe('identity-scoped sync coalescing', () => {
     offline.entries = [];
     const response = deferred<Response>();
     const fetchMock = vi.fn(() => response.promise);
-    vi.stubGlobal('fetch', fetchMock);
+    stubFetch(fetchMock);
     const client = new QueryClient();
 
     const first = syncNow(client);
@@ -542,7 +535,7 @@ describe('identity-scoped sync cursors', () => {
       tg_connected: true,
       seq: 42,
     };
-    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse({ since: 0, seq: 42, tasks: [], activity: [], categories: [], settings })));
+    stubFetch((vi.fn(async () => jsonResponse({ since: 0, seq: 42, tasks: [], activity: [], categories: [], settings }))));
     const client = new QueryClient();
     client.setQueryData(['settings'], { theme: 'near-black', accent: 'white' });
 
@@ -577,7 +570,7 @@ describe('identity-scoped sync cursors', () => {
       activity: [],
       categories: [],
     };
-    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(delta)));
+    stubFetch((vi.fn(async () => jsonResponse(delta))));
     const client = new QueryClient();
     client.setQueryData(['tasks', 'all'], []);
 
@@ -592,7 +585,7 @@ describe('identity-scoped sync cursors', () => {
     offline.entries = [];
     offline.cursors[SCOPE] = 11;
     const fetchMock = vi.fn(async (_href: string) => jsonResponse({ since: 11, seq: 42, tasks: [], activity: [], categories: [] }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubFetch(fetchMock);
 
     const client = new QueryClient();
     await syncNow(client);
@@ -607,13 +600,13 @@ describe('identity-scoped sync cursors', () => {
   it('does not apply a delayed delta or advance its cursor after credentials change', async () => {
     offline.entries = [];
     const response = deferred<Response>();
-    vi.stubGlobal('fetch', vi.fn(() => response.promise));
+    stubFetch((vi.fn(() => response.promise)));
     const client = new QueryClient();
     client.setQueryData(['tasks', 'all'], []);
 
     const sync = syncNow(client);
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    setAuthToken('account-b-token');
+    setWebAccountId(8);
     response.resolve(jsonResponse({
       since: 0,
       seq: 42,
@@ -632,7 +625,7 @@ describe('identity-scoped sync cursors', () => {
   it('does not apply a delayed delta or advance its cursor after an identity change', async () => {
     offline.entries = [];
     const response = deferred<Response>();
-    vi.stubGlobal('fetch', vi.fn(() => response.promise));
+    stubFetch((vi.fn(() => response.promise)));
     const client = new QueryClient();
     client.setQueryData(['tasks', 'all'], []);
 

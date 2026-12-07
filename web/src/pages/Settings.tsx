@@ -2,10 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ACCENT_HEX, ACCENT_NAMES, THEMES, accentForTheme, hueOnTheme } from '../lib/contrast';
 import { useTheme } from '../lib/settings';
-import { ApiError, CredentialPersistenceError, ServerSwitchError, api, captureAuth, getApiBase, isAuthCurrent, switchNativeServer } from '../lib/api';
+import { ApiError, api, captureAuth, getApiBase, isAuthCurrent } from '../lib/api';
 import { normalizeUser } from '../lib/auth';
 import { forgetAvatar, useAvatarPhoto } from '../lib/avatar';
-import { isNative, normalizeServerUrl } from '../lib/native';
 import type { ThemeName } from '../lib/types';
 import { ExportModal, Toasts, useToasts } from '../components/ExportModal';
 import { SettingsApiError, WEEK_START_OPTIONS, settingsApi, validateTelegram, type LiveSettings } from '../lib/settings-api';
@@ -16,19 +15,6 @@ import { syncNow } from '../lib/sync';
 import { useUser } from '../lib/user';
 import { COMMON_TIMEZONES, fmtUserTime, resolveTimezone, todayInZone } from '../lib/timezone';
 import { fmtClock, setTimeFormat as applyTimeFormat, useTimeFormat } from '../lib/timefmt';
-import {
-  cancelLocalReminders,
-  getLocalReminderStatus,
-  isLocalRemindersEnabled,
-  openExactAlarmSettings,
-  reminderPermission,
-  requestReminderPermission,
-  setLocalRemindersEnabled,
-  syncLocalReminders,
-  type LocalReminderStatus,
-  type ReminderPermission,
-} from '../lib/reminders';
-
 const THEME_CARDS: [ThemeName, string, string][] = [
   ['near-black', 'Near-black', 'black base'],
   ['charcoal', 'Charcoal', 'softer grey'],
@@ -285,108 +271,6 @@ export function Settings({ onLogout, onReset, synced }: { onLogout: (warning?: s
   const [saving, setSaving] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
-  const [serverDraft, setServerDraft] = useState(() => (isNative() ? getApiBase() : ''));
-  const [serverBusy, setServerBusy] = useState(false);
-  const [onDeviceReminders, setOnDeviceReminders] = useState(true);
-  const [permission, setPermission] = useState<ReminderPermission>('prompt');
-  const [reminderBusy, setReminderBusy] = useState(false);
-  const [reminderStatus, setReminderStatus] = useState<LocalReminderStatus | null>(null);
-
-  const refreshReminderStatus = async () => {
-    const result = await runOfflineIdentityAction(() => getLocalReminderStatus());
-    if (result.kind === 'success') setReminderStatus(result.value);
-  };
-
-  useEffect(() => {
-    if (!isNative()) return;
-    void isLocalRemindersEnabled().then(setOnDeviceReminders);
-    void reminderPermission().then(setPermission);
-    void refreshReminderStatus();
-  }, []);
-
-  useEffect(() => {
-    if (isNative() && server?.phone_reminders === false) void cancelLocalReminders(captureOfflineIdentity()).catch(() => {});
-  }, [server?.phone_reminders]);
-
-  useEffect(() => {
-    if (isNative() && permission === 'granted') void refreshReminderStatus();
-  }, [permission, tasksQ.data]);
-
-  const toggleOnDeviceReminders = async (on: boolean) => {
-    const identity = captureOfflineIdentity();
-    if (!identity) return;
-    setReminderBusy(true);
-    try {
-      const result = await runOfflineIdentityAction(async () => {
-        const tasks = tasksQ.data ?? [];
-        const assertCurrent = () => {
-          if (!isCurrentOfflineIdentity(identity)) throw new Error('Credentials changed during request.');
-        };
-        if (!on) {
-          const saved = await settingsApi.put({ phone_reminders: false });
-          assertCurrent();
-          await setLocalRemindersEnabled(false, identity);
-          assertCurrent();
-          return { serverSaved: true, settings: saved, permission: await reminderPermission() };
-        }
-        let perm = await reminderPermission();
-        assertCurrent();
-        if (perm === 'prompt') perm = await requestReminderPermission();
-        assertCurrent();
-        if (perm !== 'granted') {
-          await setLocalRemindersEnabled(false, identity);
-          return { serverSaved: false, settings: null, permission: perm };
-        }
-        const saved = await settingsApi.put({ phone_reminders: true });
-        assertCurrent();
-        await setLocalRemindersEnabled(true, identity);
-        assertCurrent();
-        await syncLocalReminders(tasks);
-        assertCurrent();
-        return { serverSaved: true, settings: saved, permission: perm };
-      });
-      if (result.kind === 'stale') return;
-      if (result.kind === 'error') {
-        let rollbackFailed = false;
-        if (on && isCurrentOfflineIdentity(identity)) {
-          try {
-            await settingsApi.put({ phone_reminders: false });
-          } catch {
-            rollbackFailed = true;
-          }
-          if (!isCurrentOfflineIdentity(identity)) return;
-          try {
-            await setLocalRemindersEnabled(false, identity);
-          } catch {
-            rollbackFailed = true;
-          }
-          if (isCurrentOfflineIdentity(identity)) {
-            qc.setQueryData(['settings'], (old: LiveSettings | undefined) => old ? { ...old, phone_reminders: false } : old);
-          }
-        }
-        push('danger', on ? 'Could not enable phone reminders' : 'Could not disable phone reminders', on
-          ? rollbackFailed
-            ? 'Phone reminders could not be fully rolled back. Review Android alarms and try again.'
-            : 'Phone reminders were rolled back. Try again.'
-          : 'Phone reminders could not be disabled. Some Android alarms may still be active.');
-        return;
-      }
-      setOnDeviceReminders(on && result.value.permission === 'granted');
-      setPermission(result.value.permission);
-      if (result.value.settings) qc.setQueryData(['settings'], result.value.settings);
-      await refreshReminderStatus();
-      if (!on) {
-        push(result.value.serverSaved ? 'ok' : 'warn', 'Phone reminders off', result.value.serverSaved ? 'Android alarms were cancelled and server acknowledgements cleared.' : 'Android alarms were cancelled. The server could not be updated, so Telegram reminders may still arrive.');
-      } else if (result.value.permission === 'granted') {
-        push('ok', 'Reminders on this phone', 'Registered alarms suppress the matching Telegram reminder.');
-      } else {
-        push('warn', 'Notifications are blocked', 'Allow notifications for DoneLog in Android settings, then turn phone reminders on.');
-      }
-    } finally {
-      setReminderBusy(false);
-    }
-  };
-
   useEffect(() => {
     if (server) {
       setDigestOn(server.digest_on);
@@ -432,18 +316,11 @@ export function Settings({ onLogout, onReset, synced }: { onLogout: (warning?: s
     let localDataCleared: boolean | null;
     let revocationFailed = false;
     try {
-      localDataCleared = await signOutOfflineIdentity(
-        qc,
-        () => api.logout(auth),
-        (identity) => cancelLocalReminders(identity),
-      );
+      localDataCleared = await signOutOfflineIdentity(qc, () => api.logout(auth));
     } catch (error) {
       if (error instanceof SignOutRevocationError) {
         localDataCleared = error.localDataCleared;
         revocationFailed = true;
-      } else if (error instanceof CredentialPersistenceError) {
-        push('danger', 'Could not sign out safely', 'The saved sign-in token could not be removed. You are still signed in; try again.');
-        return;
       } else {
         push('danger', 'Could not sign out', 'The server session or phone reminders could not be cleared. You are still signed in; try again.');
         return;
@@ -451,7 +328,7 @@ export function Settings({ onLogout, onReset, synced }: { onLogout: (warning?: s
     }
     if (localDataCleared === null) return;
     const signedOutAuth = { ...auth, generation: auth.generation + 1, token: null, webAccountId: null };
-    const cacheCleared = await attachmentsApi.clearCache(signedOutAuth);
+    const cacheCleared = await attachmentsApi.clearCache();
     if (!isAuthCurrent(signedOutAuth)) return;
     clearUser();
     const localWarning = localDataCleared && cacheCleared
@@ -461,49 +338,6 @@ export function Settings({ onLogout, onReset, synced }: { onLogout: (warning?: s
       ? ['You are signed out on this device, but the server session could not be revoked. Reset your password to revoke all sessions if needed.', localWarning].filter(Boolean).join(' ')
       : localWarning;
     onLogout(warning, revocationFailed ? 'Server sign-out incomplete' : undefined);
-  };
-
-  const saveServer = async () => {
-    const normalized = normalizeServerUrl(serverDraft);
-    if (!normalized) {
-      push('danger', 'Check the address', 'Enter an https:// server address.');
-      return;
-    }
-    setServerBusy(true);
-    let cacheCleared = true;
-    try {
-      const changed = await switchNativeServer(normalized, async () => {
-        await cancelLocalReminders(captureOfflineIdentity());
-        await deactivateOfflineIdentity(qc);
-        clearUser();
-        cacheCleared = await attachmentsApi.clearCache();
-      });
-      setServerDraft(normalized);
-      if (!changed) {
-        push('ok', 'Server reachable', `${normalized} answered /api/healthz. Nothing changed.`);
-        return;
-      }
-      onLogout(cacheCleared ? undefined : 'Server switched, but cached attachment files could not be removed from this device.');
-    } catch (err) {
-      const sessionRetained = captureAuth().token !== null;
-      if (err instanceof ServerSwitchError && err.stage === 'probe') {
-        push('danger', 'Could not reach that server', 'Nothing changed — check the address and Tailscale.');
-      } else if (err instanceof ServerSwitchError && err.stage === 'revoke') {
-        push('danger', 'Could not switch servers', sessionRetained
-          ? 'The server was not changed. Your current session is still signed in.'
-          : 'The server was not changed. The current session was cleared; sign in again.');
-      } else if (err instanceof ServerSwitchError && (err.stage === 'clear' || err.stage === 'persist')) {
-        push('danger', 'Signed out — server not changed', 'The current session was revoked, but the switch could not finish. You are still on the old server; try again.');
-      } else {
-        push('danger', 'Could not switch servers', 'The switch could not finish. Try again.');
-      }
-      if (!sessionRetained && !(err instanceof ServerSwitchError && err.stage === 'probe')) {
-        clearUser();
-        onLogout();
-      }
-    } finally {
-      setServerBusy(false);
-    }
   };
 
   const host = (() => {
@@ -726,36 +560,6 @@ export function Settings({ onLogout, onReset, synced }: { onLogout: (warning?: s
               </details>
             </section>
 
-            {isNative() && (
-              <section className="setcard">
-                <h4>Reminders on this phone</h4>
-                <p className="sub">local alarms · they fire even when the server is off</p>
-                <div className="srow">
-                  <div className="st">
-                    <b>Schedule reminders locally</b>
-                    <span>Every open task with a reminder time gets an alarm on this phone, independent of the server and its Telegram digest.</span>
-                  </div>
-                  <Switch on={onDeviceReminders && server.phone_reminders !== false} label="Local reminders" disabled={reminderBusy} onChange={(v) => void toggleOnDeviceReminders(v)} />
-                </div>
-                <div className="krow">
-                  <span>Notification permission</span>
-                  <span data-tone={permission === 'granted' ? 'ok' : permission === 'denied' ? 'off' : 'dim'}>
-                    {permission === 'granted' ? 'granted' : permission === 'denied' ? 'blocked — enable in Android settings' : 'not asked yet'}
-                  </span>
-                </div>
-                <div aria-live="polite" className="krow dim">
-                  <span>Alarms registered</span>
-                  <span>{reminderStatus?.registered ?? '—'} · next {reminderStatus?.nextAt ? fmtUserTime(reminderStatus.nextAt, timezone) : '—'} · exact {reminderStatus?.exact ?? '—'}</span>
-                </div>
-                {reminderStatus?.exact === 'off' && (
-                  <button className="btn" style={{ marginTop: 8 }} onClick={() => void openExactAlarmSettings().then(refreshReminderStatus)}>
-                    Allow exact alarms in Android settings
-                  </button>
-                )}
-                <p className="foot">DoneLog registers the nearest 200 reminders within 60 days. A registered phone alarm suppresses the matching Telegram reminder; the daily digest is unchanged. Alarms survive a reboot — exempt the app from battery saving so they keep firing.</p>
-              </section>
-            )}
-
             <section className="setcard">
               <h4>Locale &amp; defaults</h4>
               <p className="sub">{timezone} · server-authoritative timestamps</p>
@@ -886,32 +690,7 @@ export function Settings({ onLogout, onReset, synced }: { onLogout: (warning?: s
                 </div>
                 <span className="val mono">{host}</span>
               </div>
-              {isNative() && (
-                <div className="srow col">
-                  <div className="st">
-                    <b>Server address</b>
-                    <span>The phone app talks to this address · stored on this device only.</span>
-                  </div>
-                  <div className="sctl">
-                    <input
-                      className="inp mono"
-                      type="url"
-                      inputMode="url"
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      aria-label="Server address"
-                      placeholder="https://…"
-                      value={serverDraft}
-                      onChange={(e) => setServerDraft(e.target.value)}
-                    />
-                    <button className="btn" disabled={serverBusy} onClick={() => void saveServer()}>
-                      {serverBusy ? 'Switching…' : 'Test & save'}
-                    </button>
-                  </div>
-                  <span className="foot">The new address is checked without credentials. Your current session is revoked before the phone switches.</span>
-                </div>
-              )}
+              
               <button className="srow link" onClick={() => setExportOpen(true)}>
                 <div className="st">
                   <b>Export &amp; backup</b>
@@ -939,7 +718,7 @@ export function Settings({ onLogout, onReset, synced }: { onLogout: (warning?: s
                 <div className="dangerzone">
                   <b style={{ display: 'block', fontSize: 13.5, color: 'var(--danger)' }}>Reset local data</b>
                   <p>
-                    Clears this device’s cached tasks, queued changes, cached attachments and phone reminders, then reloads. Anything not yet synced is lost. Tasks and the record on the server are untouched.
+                    Clears this device’s cached tasks, queued changes and cached attachments, then reloads. Anything not yet synced is lost. Tasks and the record on the server are untouched.
                   </p>
                   {!confirmReset ? (
                     <button className="btn danger" onClick={() => setConfirmReset(true)}>Reset local data…</button>

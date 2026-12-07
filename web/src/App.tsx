@@ -1,7 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, ApiError, captureAuth, clearCurrentCredentials, hasNativeServerUrl, isAuthCurrent, setUnauthorizedHandler, setWebAccountId } from './lib/api';
-import { isNative } from './lib/native';
+import { api, ApiError, captureAuth, clearCurrentCredentials, isAuthCurrent, setUnauthorizedHandler, setWebAccountId } from './lib/api';
 import { outboxCount } from './lib/db';
 import { lastSynced, startSync, syncNow } from './lib/sync';
 import { Login } from './components/Login';
@@ -19,7 +18,6 @@ import { Today, VIEW_LABELS, dayTotals, weekDays, type ViewKey } from './pages/T
 import { Ledger } from './pages/Ledger';
 import { TaskDrawer } from './components/TaskDrawer';
 import { useCompleteTask } from './components/TaskRow';
-import { cancelLocalReminders, initLocalNotifications, syncLocalReminders, takePendingOpenTask } from './lib/reminders';
 import { settingsApi } from './lib/settings-api';
 import { attachmentsApi } from './lib/attachments';
 import { activateOfflineIdentity, captureOfflineIdentity, currentOfflineScope, deleteOfflineIdentity, invalidateOfflineIdentity, isCurrentOfflineIdentity, subscribeToOfflineIdentityChanges } from './lib/offline';
@@ -124,7 +122,6 @@ export function App() {
   const undoTimer = useRef<number | null>(null);
 
   const invalidateCurrentIdentity = useCallback(() => {
-    void cancelLocalReminders(captureOfflineIdentity()).catch(() => {});
     invalidateOfflineIdentity(qc);
     clearUser();
     setAuthed(false);
@@ -140,10 +137,6 @@ export function App() {
   }, [invalidateCurrentIdentity]);
 
   useEffect(() => {
-    if (isNative() && !hasNativeServerUrl()) {
-      setAuthed(false);
-      return;
-    }
     const auth = captureAuth();
     api.authState()
       .then(async (st: any) => {
@@ -163,7 +156,7 @@ export function App() {
             invalidateCurrentIdentity();
             return;
           }
-          if (!isNative()) setWebAccountId(accountId);
+          setWebAccountId(accountId);
           const boundAuth = captureAuth();
           let changed: boolean;
           try {
@@ -236,47 +229,10 @@ export function App() {
     }
   }, [authed, shareParams.action]);
 
-  // Reminder notifications: schedule them on the phone itself and open the
-  // tapped task when one is pressed.
-  useEffect(() => {
-    initLocalNotifications();
-    const open = (id: number, scope?: string) => {
-      const identity = captureOfflineIdentity();
-      if (!Number.isSafeInteger(id) || id <= 0 || !identity || !isCurrentOfflineIdentity(identity)) return;
-      if (scope && scope !== identity.scope) return;
-      setView('today');
-      setOpenTaskId(id);
-      setFocusTask({ id, nonce: Date.now() });
-    };
-    const onOpen = (e: Event) => {
-      const detail = (e as CustomEvent<{ id?: unknown; scope?: unknown }>).detail;
-      open(Number(detail?.id), typeof detail?.scope === 'string' ? detail.scope : undefined);
-    };
-    window.addEventListener('donelog:open-task', onOpen);
-    if (authed === true) {
-      const cold = takePendingOpenTask();
-      if (cold) open(cold.id, cold.scope);
-    }
-    return () => window.removeEventListener('donelog:open-task', onOpen);
-  }, [authed]);
-
   const tasks = useQuery({ queryKey: ['tasks', 'all'], queryFn: () => api.listTasks('all').then((r) => r.tasks), enabled: authed === true });
   const categories = useQuery({ queryKey: ['categories'], queryFn: () => api.listCategories().then((r) => r.categories), enabled: authed === true });
   const settings = useQuery({ queryKey: ['settings'], queryFn: () => settingsApi.get(), enabled: authed === true });
   const review = useQuery({ queryKey: ['review', 'month'], queryFn: () => api.getReview('month'), enabled: authed === true });
-
-  useEffect(() => {
-    if (!isNative() || !tasks.data) return;
-    if (settings.data?.phone_reminders === false) {
-      void cancelLocalReminders(captureOfflineIdentity()).catch(() => {});
-      return;
-    }
-    const identity = captureOfflineIdentity();
-    const id = window.setTimeout(() => {
-      if (identity && isCurrentOfflineIdentity(identity)) void syncLocalReminders(tasks.data).catch(() => {});
-    }, 1200);
-    return () => window.clearTimeout(id);
-  }, [tasks.data, settings.data?.phone_reminders]);
 
   const counts = useMemo(() => {
     const today = todayInZone(new Date(), timezone);
@@ -421,12 +377,6 @@ export function App() {
     const auth = captureAuth();
     const identity = captureOfflineIdentity();
     if (identity) {
-      try {
-        await cancelLocalReminders(identity);
-      } catch {
-        push('danger', 'Could not reset local data', 'Phone reminders could not be cleared. Nothing was reloaded; try again.');
-        return;
-      }
       if (!isCurrentOfflineIdentity(identity)) return;
       try {
         const cleared = await deleteOfflineIdentity(qc, identity);
@@ -440,7 +390,7 @@ export function App() {
         return;
       }
     }
-    const cacheCleared = await attachmentsApi.clearCache(auth);
+    const cacheCleared = await attachmentsApi.clearCache();
     if (!isAuthCurrent(auth)) return;
     if (!cacheCleared) {
       push('danger', 'Could not reset local data', 'Local data was reset, but cached attachment files could not be removed. Try again.');

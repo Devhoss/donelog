@@ -1,7 +1,0 @@
-<?xml version='1.0' encoding='utf-8'?>
-<resources>
-    <string name="app_name">DoneLog</string>
-    <string name="title_activity_main">DoneLog</string>
-    <string name="package_name">com.donelog.app</string>
-    <string name="custom_url_scheme">com.donelog.app</string>
-</resources>

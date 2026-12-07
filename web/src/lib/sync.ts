@@ -69,16 +69,14 @@ export async function replayOutbox(client: QueryClient): Promise<boolean> {
   if (!scope) return false;
   const auth = captureAuth();
   const isCurrent = () => currentOfflineScope() === scope && isAuthCurrent(auth);
-  if (!auth.native) {
-    const separator = scope.lastIndexOf('|id:');
-    const account = separator >= 0 ? Number(scope.slice(separator + 4)) : 0;
-    if (!Number.isSafeInteger(account) || account <= 0 || account !== auth.webAccountId) return false;
-    try {
-      const me = await api.getMe();
-      if (!isCurrent() || Number(me.user?.id) !== account) return false;
-    } catch {
-      return false;
-    }
+  const separator = scope.lastIndexOf('|id:');
+  const account = separator >= 0 ? Number(scope.slice(separator + 4)) : 0;
+  if (!Number.isSafeInteger(account) || account <= 0 || account !== auth.webAccountId) return false;
+  try {
+    const me = await api.getMe();
+    if (!isCurrent() || Number(me.user?.id) !== account) return false;
+  } catch {
+    return false;
   }
   const entries = await listOutbox(scope);
   if (!isCurrent()) return false;

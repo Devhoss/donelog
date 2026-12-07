@@ -12,7 +12,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 vi.mock('../lib/offline', () => offline);
 vi.mock('../lib/query', () => query);
 
-import { ApiError, AuthChangedError, captureAuth, setAuthToken, setWebAccountId } from '../lib/api';
+import { ApiError, AuthChangedError, captureAuth, setWebAccountId } from '../lib/api';
 import { completeSignIn, fetchMe } from '../components/Login';
 import type { User } from '../lib/auth';
 
@@ -22,7 +22,6 @@ beforeEach(() => {
   api.getMe.mockReset();
   offline.activateOfflineIdentity.mockReset();
   query.restoreCache.mockReset();
-  setAuthToken(null);
   setWebAccountId(null);
 });
 
@@ -98,7 +97,7 @@ describe('sign-in identity completion', () => {
     const onDone = vi.fn();
 
     const pending = completeSignIn(fallback, {} as QueryClient, setUser, onDone);
-    setAuthToken('new-account-token');
+    setWebAccountId(99);
     finish({ user: fallback });
 
     await expect(pending).rejects.toBeInstanceOf(AuthChangedError);
@@ -116,7 +115,7 @@ describe('sign-in identity completion', () => {
 
     const pending = completeSignIn(fallback, {} as QueryClient, setUser, onDone);
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
-    setAuthToken('new-account-token');
+    setWebAccountId(99);
     finish(true);
 
     await expect(pending).rejects.toBeInstanceOf(AuthChangedError);
@@ -135,7 +134,7 @@ describe('sign-in identity completion', () => {
 
     const pending = completeSignIn(fallback, {} as QueryClient, setUser, onDone);
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
-    setAuthToken('new-account-token');
+    setWebAccountId(99);
     finish();
 
     await expect(pending).rejects.toBeInstanceOf(AuthChangedError);

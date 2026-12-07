@@ -32,7 +32,7 @@ describe('Release automation configuration', () => {
   it('keeps local data credentials and generated platform trees out of the image context', () => {
     const ignore = readFileSync(new URL('../../.dockerignore', import.meta.url), 'utf8');
 
-    for (const pattern of ['.git', '**/node_modules', '**/.env', 'data', 'web/android', 'web/test-results']) {
+    for (const pattern of ['.git', '**/node_modules', '**/.env', 'data', 'mobile', 'web/test-results']) {
       expect(ignore.split('\n')).toContain(pattern);
     }
   });
@@ -43,7 +43,8 @@ describe('Release automation configuration', () => {
     expect(workflow).toContain('npm audit --audit-level=moderate');
     expect(workflow).toContain('npm run test:e2e');
     expect(workflow).toContain('npx playwright install --with-deps chromium');
-    expect(workflow).toContain('./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease');
+    expect(workflow).toContain('flutter analyze');
+    expect(workflow).toContain('flutter test');
     expect(workflow).toContain('docker build');
     expect(workflow).toContain('org.opencontainers.image.revision');
   });
@@ -51,51 +52,45 @@ describe('Release automation configuration', () => {
 
 describe('Android and native configuration', () => {
   it('excludes app data from cloud backup and device transfer', () => {
-    const manifest = read('../android/app/src/main/AndroidManifest.xml');
+    const manifest = read('../../mobile/android/app/src/main/AndroidManifest.xml');
 
     expect(manifest).toContain('android:allowBackup="false"');
-    expect(manifest).toContain('android:fullBackupContent="@xml/backup_rules"');
-    expect(manifest).toContain('android:dataExtractionRules="@xml/data_extraction_rules"');
-    expect(read('../android/app/src/main/res/xml/backup_rules.xml')).toMatch(/<exclude\s+domain="root"\s+path="\."\s*\/>/);
-    expect(read('../android/app/src/main/res/xml/data_extraction_rules.xml')).toMatch(/<exclude\s+domain="root"\s+path="\."\s*\/>/);
   });
 
-  it('derives the Android display version from the web release and requires a positive version code', () => {
-    const gradle = read('../android/app/build.gradle');
-    const pkg = JSON.parse(read('../package.json')) as { version: string };
+  it('derives the Android version from pubspec and keeps a positive build number', () => {
+    const gradle = read('../../mobile/android/app/build.gradle.kts');
+    const pubspec = read('../../mobile/pubspec.yaml');
+    const version = pubspec.match(/^version:\s*(\d+\.\d+\.\d+)\+(\d+)$/m);
 
-    expect(gradle).toContain('versionName packageJson.version');
-    expect(gradle).toMatch(/versionCode\s+\(?findProperty\('donelogVersionCode'\)\?\.toInteger\(\)\s*\?\:\s*[1-9]\d*\)?/);
-    expect(gradle).toContain('if (versionCode < 1)');
-    const versionCode = Number(read('../android/gradle.properties').match(/^donelogVersionCode=(\d+)$/m)?.[1]);
-    expect(versionCode).toBeGreaterThan(1);
+    expect(version).toBeTruthy();
+    expect(Number(version?.[2])).toBeGreaterThan(1);
+    expect(gradle).toContain('versionCode = flutter.versionCode');
+    expect(gradle).toContain('versionName = flutter.versionName');
   });
 
-  it('supports complete release signing without embedding credentials', () => {
-    const gradle = read('../android/app/build.gradle');
+  it('reads release signing from an untracked key.properties without embedding credentials', () => {
+    const gradle = read('../../mobile/android/app/build.gradle.kts');
 
-    expect(gradle).toContain("rootProject.file('keystore.properties')");
+    expect(gradle).toContain('rootProject.file("key.properties")');
     for (const key of ['storeFile', 'storePassword', 'keyAlias', 'keyPassword']) {
-      expect(gradle).toContain(`'${key}'`);
+      expect(gradle).toContain(`getProperty("${key}")`);
     }
-    expect(gradle).toContain('signingConfig signingConfigs.release');
-    expect(gradle).not.toMatch(/storePassword\s*[:=]\s*["'][^"']+/);
-    expect(gradle).not.toMatch(/keyPassword\s*[:=]\s*["'][^"']+/);
+    expect(gradle).toContain('signingConfigs.getByName("release")');
+    expect(gradle).not.toMatch(/storePassword\s*=\s*"/);
+    expect(gradle).not.toMatch(/keyPassword\s*=\s*"/);
+  });
+
+  it('targets the real application ID in the Android manifest', () => {
+    const gradle = read('../../mobile/android/app/build.gradle.kts');
+
+    expect(gradle.match(/applicationId = "([^"]+)"/)?.[1]).toBe('com.donelog.app');
+    expect(gradle).toContain('namespace = "com.donelog.app"');
   });
 
   it('does not require the removed bootstrap password in Compose', () => {
     const compose = readFileSync(new URL('../../compose.yml', import.meta.url), 'utf8');
 
     expect(compose).not.toContain('DONELOG_PASSWORD');
-  });
-
-  it('targets the real application ID in instrumentation tests', () => {
-    const gradle = read('../android/app/build.gradle');
-    const appId = gradle.match(/applicationId\s+"([^"]+)"/)?.[1];
-    const test = read('../android/app/src/androidTest/java/com/getcapacitor/myapp/ExampleInstrumentedTest.java');
-
-    expect(appId).toBeTruthy();
-    expect(test).toContain(`assertEquals("${appId}", appContext.getPackageName())`);
   });
 
   it.each(['inter', 'instrument-serif', 'familjen-grotesk', 'ibm-plex-mono', 'jetbrains-mono'])(

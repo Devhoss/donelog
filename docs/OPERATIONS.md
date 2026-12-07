@@ -21,7 +21,8 @@ zoneinfo directory.
 
 The same-origin web UI does not need a CORS entry. If a separate web origin
 calls the API, add that complete origin, including scheme and port when
-non-default. Keep `https://localhost` for the Capacitor WebView. Origins are
+non-default. The native app uses its own HTTP client and needs no CORS entry.
+Origins are
 comma-separated and must not contain a wildcard. Exact matches receive
 credential permission headers; unlisted origins receive none.
 

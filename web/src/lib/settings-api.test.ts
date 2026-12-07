@@ -1,16 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('./native', () => ({
-  isNative: () => false,
-  deviceLabel: () => 'Browser',
-  normalizeServerUrl: (value: string) => value,
-  readStoredServerUrl: async () => null,
-  readStoredToken: async () => null,
-  writeStoredServerUrl: async () => {},
-  writeStoredToken: async () => {},
-}));
-
-import { AuthChangedError, setAuthToken } from './api';
+import { AuthChangedError, setWebAccountId } from './api';
 import { buildReminderPatch, normalizeSettings, settingsApi } from './settings-api';
 
 function deferred<T>() {
@@ -19,11 +9,11 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-beforeEach(() => setAuthToken(null));
+beforeEach(() => setWebAccountId(1));
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  setAuthToken(null);
+  setWebAccountId(null);
 });
 
 describe('phone reminder settings', () => {
@@ -49,7 +39,7 @@ describe('phone reminder settings', () => {
     vi.stubGlobal('fetch', vi.fn(() => response.promise));
     const pending = settingsApi.get();
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
-    setAuthToken('new-account-token');
+    setWebAccountId(2);
     response.resolve(new Response(JSON.stringify({ error: 'old account failure' }), { status: 500 }));
 
     await expect(pending).rejects.toBeInstanceOf(AuthChangedError);
