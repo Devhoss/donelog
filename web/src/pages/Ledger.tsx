@@ -182,7 +182,7 @@ export function Ledger({ onOpenTask, onRecorded }: { onOpenTask?: (id: number) =
                     {cat && (
                       <>
                         <span className="cdot" style={{ background: cat.color }} />
-                        <span>{cat.name}</span>
+                        <span className="cat">{cat.name}</span>
                         <span>·</span>
                       </>
                     )}

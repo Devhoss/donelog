@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
 import { captureOfflineIdentity, enqueueOfflineOp, isCurrentOfflineIdentity } from '../lib/offline';
@@ -107,9 +107,42 @@ export function Capture({
   const [timeOn, setTimeOn] = useState(() => parseCapture(initialText, categories, undefined, timezone).due_time || currentTimeInZone(timezone));
   const timeEdited = useRef(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const hlRef = useRef<HTMLDivElement>(null);
   const qc = useQueryClient();
 
   const parsed = useMemo(() => parseCapture(text, categories, undefined, timezone), [text, categories, timezone]);
+
+  // The draft itself is coloured: the textarea's glyphs are transparent and
+  // this mirror layer paints the same text with each command token's hue.
+  const highlighted = useMemo(() => {
+    const out: ReactNode[] = [];
+    let last = 0;
+    for (const t of parsed.tokens) {
+      if (t.start > last) out.push(<span key={`t${last}`}>{text.slice(last, t.start)}</span>);
+      const raw = text.slice(t.start, t.end);
+      // A parsed date can swallow the clock ("tomorrow 15:00"); the clock keeps
+      // its own hue so the draft matches the pills underneath.
+      const clock = t.kind === 'date' ? /^(.*?)(\s*\d{1,2}:\d{2}(?:\s*[ap]m)?)$/i.exec(raw) : null;
+      if (clock && clock[1].trim()) {
+        out.push(<mark key={`m${t.start}`} className="k-date">{clock[1]}</mark>);
+        out.push(<mark key={`m${t.start}-clock`} className="k-time">{clock[2]}</mark>);
+        last = t.end;
+        continue;
+      }
+      const tokenColor =
+        t.kind === 'category' && t.value
+          ? categories.find((c) => c.name.toLowerCase() === t.value!.toLowerCase())?.color
+          : undefined;
+      out.push(
+        <mark key={`m${t.start}`} className={KIND_CLASS[t.kind] ?? ''} style={tokenColor ? { color: tokenColor } : undefined}>
+          {raw}
+        </mark>,
+      );
+      last = t.end;
+    }
+    if (last < text.length) out.push(<span key="end">{text.slice(last)}</span>);
+    return out;
+  }, [text, parsed.tokens, categories]);
 
   useEffect(() => {
     if (parsed.due_time) {
@@ -181,37 +214,43 @@ export function Capture({
     <div className="capture">
       <div className="capbar">
         <span className="plus" aria-hidden="true"><IconPlus /></span>
-        <textarea
-          ref={taRef}
-          id="capture-input"
-          className="capin"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onInput={(e) => {
-            const el = e.target as HTMLTextAreaElement;
-            el.style.height = 'auto';
-            el.style.height = Math.min(el.scrollHeight, 84) + 'px';
-          }}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              void submit();
-            }
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              reset();
-              (e.target as HTMLTextAreaElement).blur();
-            }
-          }}
-          placeholder={PLACEHOLDERS[phIndex]}
-          aria-label="Quick add"
-          autoComplete="off"
-          spellCheck={false}
-          rows={1}
-          style={{ resize: 'none', maxHeight: 84, lineHeight: 1.4 }}
-        />
+        <div className="capin-wrap">
+          <div className="capin-hl" aria-hidden="true" ref={hlRef}>{highlighted}</div>
+          <textarea
+            ref={taRef}
+            id="capture-input"
+            className="capin"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onInput={(e) => {
+              const el = e.target as HTMLTextAreaElement;
+              el.style.height = 'auto';
+              el.style.height = Math.min(el.scrollHeight, 84) + 'px';
+            }}
+            onScroll={(e) => {
+              if (hlRef.current) hlRef.current.scrollTop = (e.target as HTMLTextAreaElement).scrollTop;
+            }}
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void submit();
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                reset();
+                (e.target as HTMLTextAreaElement).blur();
+              }
+            }}
+            placeholder={PLACEHOLDERS[phIndex]}
+            aria-label="Quick add"
+            autoComplete="off"
+            spellCheck={false}
+            rows={1}
+            style={{ resize: 'none', maxHeight: 84, lineHeight: 1.4 }}
+          />
+        </div>
         {text.trim() ? (
           <>
             <label className="cap-time" title="Due time (optional)">

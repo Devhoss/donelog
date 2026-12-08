@@ -703,10 +703,11 @@ button { font-family: inherit; }
 .lrow .ltick.ab { background: none; border: 1.6px dashed color-mix(in srgb, var(--danger) 60%, transparent); color: var(--danger); }
 .lrow .ltick.sk { background: none; border: 1.6px dashed var(--line2); color: var(--faint); }
 .lrow .tb { flex: 1; min-width: 0; }
-.lrow .tt { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lrow .tt { display: block; font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lrow.ab .tt { text-decoration: line-through; text-decoration-color: var(--faint); color: var(--dim); }
-.lrow .tm { display: flex; gap: 7px; align-items: center; margin-top: 2px; font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
-.lrow .reason { font-size: 12px; color: var(--dim); font-style: italic; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lrow .tm { display: flex; gap: 7px; align-items: center; min-width: 0; overflow: hidden; margin-top: 2px; font-family: var(--mono); font-size: 10.5px; color: var(--faint); white-space: nowrap; }
+.lrow .tm .cat { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.lrow .reason { display: block; font-size: 12px; color: var(--dim); font-style: italic; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lrow .when { font-family: var(--mono); font-size: 10.5px; color: var(--faint); flex: none; }
 
 /* ==================== review ==================== */
@@ -1210,6 +1211,33 @@ button { font-family: inherit; }
 /* ---- composer focus tips + token colours ---- */
 .capbar:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
 .capbar .capin { font-size: 15.5px; }
+
+/* Typed command tokens keep their hues: the textarea's own glyphs are clear
+   and this mirror paints the same text underneath, so a draft reads like the
+   pills below it. */
+.capin-wrap { position: relative; flex: 1; min-width: 0; display: flex; align-self: center; }
+.capin-wrap .capin { color: transparent; caret-color: var(--text); }
+:root[data-theme='paper'] .capin-wrap .capin { caret-color: #fff; }
+.capin-hl {
+  position: absolute; inset: 0; padding: 8px 2px; overflow: hidden; pointer-events: none;
+  font-family: var(--sans); font-size: 15.5px; line-height: 1.4; color: inherit;
+  white-space: pre-wrap; overflow-wrap: break-word; word-break: break-word;
+}
+/* The mirror and the textarea must share metrics: a bare textarea falls back to
+   the browser's monospace default, which pushed the caret and the selection a
+   character behind the text painted underneath. */
+.capin-wrap .capin,
+.capin-hl {
+  font-family: var(--sans); font-size: 15.5px; font-weight: 400;
+  line-height: 1.4; letter-spacing: normal;
+}
+.capin-hl mark { background: none; color: inherit; }
+.capin-hl .k-cat { color: var(--accent); }
+.capin-hl .k-date { color: var(--warn); }
+.capin-hl .k-time { color: var(--info); }
+.capin-hl .k-rec { color: var(--plum); }
+.capin-hl .k-bang { color: var(--danger); }
+.capin-hl .k-rem { color: var(--accent); }
 .captips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 10px 4px 0; }
 .captips .tk {
   display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px;
