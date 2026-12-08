@@ -27,9 +27,9 @@ class LogChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = LogTokens.of(context);
-    final fill = t.isLight ? t.ok : t.accent;
-    final ink = t.isLight ? t.okInk : t.accentInk;
-    final selectedColor = warn ? t.danger : (t.isLight ? ink : ink);
+    final fill = t.accent;
+    final ink = t.accentInk;
+    final selectedColor = warn ? t.danger : ink;
     return Semantics(
       button: true,
       selected: selected,

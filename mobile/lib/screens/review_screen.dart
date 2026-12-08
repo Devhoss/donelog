@@ -29,6 +29,7 @@ class _ReviewScreenState extends State<ReviewScreen> with SingleTickerProviderSt
   );
 
   int? _lastTab;
+  DateTime? _pickedDay;
 
   @override
   void initState() {
@@ -219,7 +220,13 @@ class _ReviewScreenState extends State<ReviewScreen> with SingleTickerProviderSt
             child: Column(
               children: [
                 const SizedBox(height: 14),
-                _Heatmap(cells: heat, today: store.today, animation: _c),
+                _Heatmap(
+                  cells: heat,
+                  today: store.today,
+                  selected: _pickedDay,
+                  animation: _c,
+                  onTap: (day) => setState(() => _pickedDay = _pickedDay == day ? null : day),
+                ),
                 const SizedBox(height: 10),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.end,
@@ -239,6 +246,12 @@ class _ReviewScreenState extends State<ReviewScreen> with SingleTickerProviderSt
                     ],
                     Text('more', style: logText(size: 11, mono: true, color: t.faint)),
                   ],
+                ),
+                const SizedBox(height: 12),
+                _ReviewDayPeek(
+                  store: store,
+                  day: _pickedDay,
+                  onOpen: (entry) => showTaskSheet(context, entry: entry),
                 ),
               ],
             ),
@@ -649,12 +662,86 @@ class _Card extends StatelessWidget {
   }
 }
 
+/// A day tapped in Review: the rows recorded that day, straight under the
+/// grid, exactly like the web review.
+class _ReviewDayPeek extends StatelessWidget {
+  const _ReviewDayPeek({required this.store, required this.day, required this.onOpen});
+
+  final AppStore store;
+  final DateTime? day;
+  final ValueChanged<LedgerEntry> onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = LogTokens.of(context);
+    final date = day;
+    if (date == null) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: Text('Tap a square for the day’s rows.',
+            style: logText(size: 12, color: t.faint)),
+      );
+    }
+    final entries = store.recordedOn(date);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          '${fmtDay(date).toUpperCase()} · ${entries.length} recorded',
+          style: logText(size: 10.5, mono: true, letterSpacing: 1.2, color: t.faint),
+        ),
+        const SizedBox(height: 5),
+        if (entries.isEmpty)
+          Text('Nothing recorded that day.', style: logText(size: 12.5, color: t.faint))
+        else
+          for (final entry in entries)
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => onOpen(entry),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: store.catOf(entry.cat)?.color ?? t.faint,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        '· ${entry.title}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: logText(size: 12.5, color: t.dim),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+      ],
+    );
+  }
+}
+
 class _Heatmap extends StatelessWidget {
-  const _Heatmap({required this.cells, required this.today, required this.animation});
+  const _Heatmap({
+    required this.cells,
+    required this.today,
+    required this.selected,
+    required this.animation,
+    required this.onTap,
+  });
 
   final List<({DateTime date, int count, bool future})> cells;
   final DateTime today;
+  final DateTime? selected;
   final Animation<double> animation;
+  final ValueChanged<DateTime> onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -672,8 +759,10 @@ class _Heatmap extends StatelessWidget {
                       cell: cells[week * 7 + day],
                       size: size,
                       today: today,
+                      selected: selected != null && dateOnly(selected!) == cells[week * 7 + day].date,
                       index: week * 7 + day,
                       animation: animation,
+                      onTap: () => onTap(cells[week * 7 + day].date),
                     ),
                 ],
               ),
@@ -690,15 +779,19 @@ class _HeatCell extends StatelessWidget {
     required this.cell,
     required this.size,
     required this.today,
+    required this.selected,
     required this.index,
     required this.animation,
+    required this.onTap,
   });
 
   final ({DateTime date, int count, bool future}) cell;
   final double size;
   final DateTime today;
+  final bool selected;
   final int index;
   final Animation<double> animation;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -722,14 +815,26 @@ class _HeatCell extends StatelessWidget {
       },
       child: Tooltip(
         message: '${fmtDay(cell.date)} · $count recorded',
-        child: Container(
-          width: size,
-          height: size,
-          margin: const EdgeInsets.only(bottom: 3),
-          decoration: BoxDecoration(
-            color: cell.future ? Colors.transparent : _ReviewScreenState._heatColor(t, level),
-            borderRadius: BorderRadius.circular(5),
-            border: isToday ? Border.all(color: t.text, width: 2) : null,
+        child: Semantics(
+          button: !cell.future,
+          label: '${fmtDay(cell.date)}: $count recorded',
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: cell.future ? null : onTap,
+            child: Container(
+              width: size,
+              height: size,
+              margin: const EdgeInsets.only(bottom: 3),
+              decoration: BoxDecoration(
+                color: cell.future ? Colors.transparent : _ReviewScreenState._heatColor(t, level),
+                borderRadius: BorderRadius.circular(5),
+                border: selected
+                    ? Border.all(color: t.accent, width: 2)
+                    : isToday
+                        ? Border.all(color: t.text, width: 2)
+                        : null,
+              ),
+            ),
           ),
         ),
       ),

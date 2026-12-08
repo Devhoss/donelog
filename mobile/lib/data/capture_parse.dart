@@ -38,7 +38,12 @@ class CaptureParse {
 }
 
 final RegExp catRx = RegExp(r'#\w+');
-final RegExp timeRx = RegExp(r'\b\d{1,2}:\d{2}\b');
+// `4am`, `4 pm`, `9:30am` and `15:00` all name a clock; the web parser reads the
+// same shapes, so the phone must too.
+final RegExp timeRx = RegExp(
+  r'\b\d{1,2}:\d{2}\s?(?:am|pm)?\b|\b\d{1,2}\s?(?:am|pm)\b',
+  caseSensitive: false,
+);
 final RegExp dateRx = RegExp(
   r'\b(today|tomorrow|next week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|in \d+ days?|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{1,2})\b',
   caseSensitive: false,
@@ -80,12 +85,30 @@ CaptureParse parseCapture(String input) {
     tokens: tokens,
     title: title.replaceAll(RegExp(r'\s{2,}'), ' ').trim(),
     categoryName: category?.value.substring(1),
-    time: firstOf(CaptureTokenKind.time)?.value ?? '',
+    time: captureClock(firstOf(CaptureTokenKind.time)?.value ?? ''),
     dateText: firstOf(CaptureTokenKind.date)?.value ?? '',
     rec: (firstOf(CaptureTokenKind.rec)?.value ?? '').toLowerCase(),
     flag: tokens.any((t) => t.kind == CaptureTokenKind.flag),
     remind: tokens.any((t) => t.kind == CaptureTokenKind.remind),
   );
+}
+
+/// Turn whatever clock the draft used into the 24-hour `HH:mm` the ledger
+/// stores, sorts on and sends as `due_time`. Returns '' for no clock.
+String captureClock(String raw) {
+  final lower = raw.toLowerCase().replaceAll(' ', '');
+  final meridian = RegExp(r'(am|pm)$').firstMatch(lower);
+  final body = meridian == null ? lower : lower.substring(0, lower.length - 2);
+  final parts = body.split(':');
+  var hour = int.tryParse(parts[0]);
+  if (hour == null) return '';
+  final minute = parts.length > 1 ? int.tryParse(parts[1]) ?? 0 : 0;
+  if (meridian != null) {
+    if (hour < 1 || hour > 12) return '';
+    hour = hour % 12 + (meridian.group(1) == 'pm' ? 12 : 0);
+  }
+  if (hour > 23 || minute > 59) return '';
+  return '${hour.toString().padLeft(2, '0')}:${minute.toString().padLeft(2, '0')}';
 }
 
 Category? categoryFor(List<Category> categories, String? name) {

@@ -57,6 +57,16 @@ void main() {
       expect(parsed.rec, 'weekly');
     });
 
+    test('reads a bare clock with am/pm the way the web app does', () {
+      final parsed = parseCapture('Water plants tomorrow 4am');
+      expect(parsed.title, 'Water plants');
+      expect(parsed.dateText, 'tomorrow');
+      expect(parsed.time, '04:00');
+      expect(parseCapture('Call dad at 4 pm').time, '16:00');
+      expect(parseCapture('Standup 9:30am').time, '09:30');
+      expect(parseCapture('Nothing scheduled').time, '');
+    });
+
     test('resolves the date phrases against today', () {
       final today = DateTime(2026, 11, 28); // a Saturday
       expect(resolveDate('tomorrow', today), DateTime(2026, 11, 29));
@@ -300,13 +310,14 @@ void main() {
       final ink = LogTokens.ink(LogAccent.blue);
       expect(ink.bg, const Color(0xFF0B0C0F));
       expect(ink.bg2, const Color(0xFF15171C));
-      expect(ink.ok, const Color(0xFF4C93FF));
+      // Recorded ink follows the accent, like the web's --ok: var(--accent).
+      expect(ink.ok, ink.accent);
       expect(ink.deep, const Color(0xFF07080B));
 
       final paper = LogTokens.paper(LogAccent.pink);
       expect(paper.bg, const Color(0xFFD9ECEF));
       expect(paper.accent, const Color(0xFFC71940));
-      expect(paper.ok, const Color(0xFF0B8F6A));
+      expect(paper.ok, paper.accent);
       expect(paper.deep, const Color(0xFF1F3547));
     });
   });

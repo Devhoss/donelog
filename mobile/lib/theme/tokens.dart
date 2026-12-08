@@ -50,6 +50,8 @@ class LogTokens extends ThemeExtension<LogTokens> {
   final Color text;
   final Color dim;
   final Color faint;
+  /// Recorded ink. Follows the user's accent in every theme, like the web's
+  /// `--ok: var(--accent)`.
   final Color ok;
   final Color okInk;
   final Color okWash;
@@ -158,9 +160,9 @@ class LogTokens extends ThemeExtension<LogTokens> {
           text: const Color(0xFFECEFF4),
           dim: const Color(0xFF9AA3B2),
           faint: const Color(0xFF6B7483),
-          ok: const Color(0xFF4C93FF),
-          okInk: const Color(0xFFFFFFFF),
-          okWash: const Color(0x214C93FF),
+          ok: accent,
+          okInk: inkOnAccent(accentName, theme),
+          okWash: Color.alphaBlend(accent.withValues(alpha: .13), const Color(0xFF0B0C0F)),
           danger: const Color(0xFFE4604A),
           dangerWash: const Color(0x21E4604A),
           warn: const Color(0xFFF2B84B),
@@ -185,9 +187,9 @@ class LogTokens extends ThemeExtension<LogTokens> {
           text: const Color(0xFFECEFF4),
           dim: const Color(0xFF9AA3B2),
           faint: const Color(0xFF838D9C),
-          ok: const Color(0xFF4C93FF),
-          okInk: const Color(0xFFFFFFFF),
-          okWash: const Color(0x214C93FF),
+          ok: accent,
+          okInk: inkOnAccent(accentName, theme),
+          okWash: Color.alphaBlend(accent.withValues(alpha: .13), const Color(0xFF17181C)),
           danger: const Color(0xFFE4604A),
           dangerWash: const Color(0x21E4604A),
           warn: const Color(0xFFF2B84B),
@@ -212,9 +214,9 @@ class LogTokens extends ThemeExtension<LogTokens> {
           text: const Color(0xFF14283A),
           dim: const Color(0xFF456072),
           faint: const Color(0xFF6F8797),
-          ok: const Color(0xFF0B8F6A),
-          okInk: const Color(0xFFFFFFFF),
-          okWash: const Color(0x1C0B8F6A),
+          ok: accent,
+          okInk: inkOnAccent(accentName, theme),
+          okWash: Color.alphaBlend(accent.withValues(alpha: .13), const Color(0xFFFFFFFF)),
           danger: const Color(0xFFEA580C),
           dangerWash: const Color(0x1AC24329),
           warn: const Color(0xFF8A5A00),
