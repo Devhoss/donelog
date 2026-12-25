@@ -91,6 +91,7 @@ export interface CreateTaskInput {
   due_time?: string;
   recurrence?: Recurrence;
   recurrence_anchor?: RecurrenceAnchor;
+  recurrence_end_date?: string;
   remind_at?: string;
   reminder_enabled?: boolean;
 }
@@ -140,4 +141,39 @@ export interface ReviewDays {
   to: string;
   timezone: string;
   days: DayCount[];
+}
+
+export interface CalendarOccurrence {
+  id: number;
+  instance_date?: string;
+  status: TaskStatus;
+}
+
+export interface CalendarSeries {
+  root_id: number;
+  recurrence: Recurrence;
+  recurrence_anchor?: RecurrenceAnchor;
+  recurrence_end_date?: string;
+  series_stopped_at?: string;
+  root_task: Task;
+  latest?: Task;
+  occurrences: CalendarOccurrence[];
+}
+
+export interface CalendarActivity {
+  id: number;
+  task_id: number;
+  event: ActivityEvent | string;
+  note?: string;
+  created_at: string;
+  task: Task;
+}
+
+export interface CalendarRange {
+  from: string;
+  to: string;
+  timezone: string;
+  tasks: Task[];
+  series: CalendarSeries[];
+  activity: CalendarActivity[];
 }

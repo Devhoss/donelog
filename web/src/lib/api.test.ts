@@ -212,4 +212,23 @@ describe('task endpoints', () => {
 
     await expect(api.createTask({ title: 'x' } as never)).rejects.toMatchObject({ status: 422 });
   });
+
+  it('requests the calendar range for the given dates', async () => {
+    const fetchMock = vi.fn(async () => jsonResponse({
+      from: '2026-12-01',
+      to: '2026-12-31',
+      timezone: 'Africa/Cairo',
+      tasks: [],
+      series: [],
+      activity: [],
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const range = await api.getCalendar('2026-12-01', '2026-12-31');
+
+    expect(fetchMock).toHaveBeenCalledWith('/api/calendar?from=2026-12-01&to=2026-12-31', expect.objectContaining({
+      credentials: 'include',
+    }));
+    expect(range.timezone).toBe('Africa/Cairo');
+  });
 });

@@ -119,6 +119,7 @@ type CreateInput struct {
 	DueTime            *string
 	Recurrence         string
 	RecurrenceAnchor   *string
+	RecurrenceEndDate  *string
 	RemindAt           *string
 	ReminderEnabled    *bool
 	ReminderOffsetDays *int
@@ -305,6 +306,21 @@ func (s *Store) CreateTask(in CreateInput) (Task, bool, error) {
 	now := s.nowForUser(in.UserID)
 	nowStr := fmtTime(now)
 	userLoc := now.Location()
+	var recurrenceEndDate *string
+	if in.RecurrenceEndDate != nil && *in.RecurrenceEndDate != "" {
+		v := *in.RecurrenceEndDate
+		if !validStrictDate(v, userLoc) {
+			return Task{}, false, fmt.Errorf("%w: invalid recurrence_end_date", ErrBadRequest)
+		}
+		initialDate := now.Format("2006-01-02")
+		if in.DueAt != nil && *in.DueAt != "" && validStrictDate(*in.DueAt, userLoc) {
+			initialDate = *in.DueAt
+		}
+		if v < initialDate {
+			return Task{}, false, fmt.Errorf("%w: recurrence_end_date before initial recurrence date", ErrBadRequest)
+		}
+		recurrenceEndDate = &v
+	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return Task{}, false, err
@@ -379,8 +395,8 @@ func (s *Store) CreateTask(in CreateInput) (Task, bool, error) {
 		}
 	}
 	loc, locURL := resolveLocation(in.Location, in.LocationURL)
-	res, err := tx.Exec(`INSERT INTO tasks(user_id,client_op_id,title,category_id,status,notes,priority,due_at,due_time,recurrence,recurrence_anchor,instance_date,remind_at,reminder_enabled,reminder_offset_days,seq,created_at,updated_at,location,location_url) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		in.UserID, nullStr(in.ClientOpID), title, in.CategoryID, "open", in.Notes, priority, in.DueAt, in.DueTime, recurrence, nullStr(recurrenceAnchor), instanceDate, remindAt, reminderInt, offsetDays, seq, nowStr, nowStr, loc, locURL)
+	res, err := tx.Exec(`INSERT INTO tasks(user_id,client_op_id,title,category_id,status,notes,priority,due_at,due_time,recurrence,recurrence_anchor,recurrence_end_date,instance_date,remind_at,reminder_enabled,reminder_offset_days,seq,created_at,updated_at,location,location_url) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		in.UserID, nullStr(in.ClientOpID), title, in.CategoryID, "open", in.Notes, priority, in.DueAt, in.DueTime, recurrence, nullStr(recurrenceAnchor), recurrenceEndDate, instanceDate, remindAt, reminderInt, offsetDays, seq, nowStr, nowStr, loc, locURL)
 	if err != nil {
 		return Task{}, false, err
 	}
@@ -548,6 +564,8 @@ func (s *Store) UpdateTask(id int64, in UpdateInput) (Task, error) {
 	if in.RecurrenceEndDate != nil {
 		if *in.RecurrenceEndDate == "" {
 			cur.RecurrenceEndDate = nil
+		} else if !validStrictDate(*in.RecurrenceEndDate, loc) {
+			return Task{}, fmt.Errorf("%w: invalid recurrence_end_date", ErrBadRequest)
 		} else {
 			v := *in.RecurrenceEndDate
 			cur.RecurrenceEndDate = &v
@@ -710,6 +728,19 @@ func (s *Store) spawnNext(tx *sql.Tx, cur Task, now time.Time, nowStr string) (i
 	}
 	nextStr, ok := s.nextInstanceDate(cur, now)
 	if !ok {
+		return 0, nil
+	}
+	// A persisted occurrence at or after the computed successor date is
+	// authoritative. Re-completing an earlier occurrence (reopen -> complete,
+	// which for a completion anchor computes a later date) must never
+	// duplicate, shift or overwrite the successor already in the chain, for
+	// both fixed and completion anchors.
+	var existing int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM tasks WHERE user_id=? AND (instance_of_id=? OR id=?) AND instance_date IS NOT NULL AND instance_date<>'' AND (instance_date=? OR instance_date > ?)`,
+		cur.UserID, rootID, rootID, nextStr, occurrenceDate(cur)).Scan(&existing); err != nil {
+		return 0, err
+	}
+	if existing > 0 {
 		return 0, nil
 	}
 	seq, err := nextSeq(tx)
