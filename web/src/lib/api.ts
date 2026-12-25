@@ -1,4 +1,4 @@
-import type { ChangesResult, CreateTaskInput, ReviewDays, ReviewResult, Settings, Task, TaskView, UpdateTaskInput, Category } from './types';
+import type { CalendarRange, ChangesResult, CreateTaskInput, ReviewDays, ReviewResult, Settings, Task, TaskView, UpdateTaskInput, Category } from './types';
 
 const rawBase = (import.meta.env.VITE_API_BASE as string | undefined) ?? '/';
 let apiBase = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
@@ -260,6 +260,7 @@ export const api = {
   putSettings: (patch: Partial<Settings>) => req<{ settings: Settings }>('api/settings', { method: 'PUT', body: JSON.stringify(patch) }),
   getReview: (range = 'month') => req<ReviewResult>(`api/review?range=${range}`),
   getReviewDays: (weeks = 12) => req<ReviewDays>(`api/review/days?weeks=${weeks}`),
+  getCalendar: (from: string, to: string) => req<CalendarRange>(`api/calendar?from=${from}&to=${to}`),
 };
 
 export function eventsUrl(): string {

@@ -230,6 +230,7 @@ func (a *API) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/me/avatar", a.requireAuth(a.removeAvatar))
 	mux.HandleFunc("GET /api/tasks", a.requireAuth(a.listTasks))
 	mux.HandleFunc("POST /api/tasks", a.requireAuth(a.createTask))
+	mux.HandleFunc("GET /api/calendar", a.requireAuth(a.calendar))
 	mux.HandleFunc("POST /api/reminders/ack", a.requireAuth(a.ackReminder))
 	mux.HandleFunc("GET /api/tasks/{id}", a.requireAuth(a.getTask))
 	mux.HandleFunc("PATCH /api/tasks/{id}", a.requireAuth(a.updateTask))
@@ -668,6 +669,7 @@ type createReq struct {
 	DueTime            *string `json:"due_time"`
 	Recurrence         string  `json:"recurrence"`
 	RecurrenceAnchor   *string `json:"recurrence_anchor"`
+	RecurrenceEndDate  *string `json:"recurrence_end_date"`
 	RemindAt           *string `json:"remind_at"`
 	ReminderEnabled    *bool   `json:"reminder_enabled"`
 	ReminderOffsetDays *int    `json:"reminder_offset_days"`
@@ -690,8 +692,8 @@ func (a *API) createTask(w http.ResponseWriter, r *http.Request) {
 		UserID:     user.ID,
 		ClientOpID: body.ClientOpID, Title: body.Title, CategoryID: body.CategoryID, Notes: body.Notes,
 		Priority: body.Priority, DueAt: body.DueAt, DueTime: body.DueTime, Recurrence: body.Recurrence,
-		RecurrenceAnchor: body.RecurrenceAnchor,
-		RemindAt:         body.RemindAt, ReminderEnabled: body.ReminderEnabled, ReminderOffsetDays: body.ReminderOffsetDays,
+		RecurrenceAnchor: body.RecurrenceAnchor, RecurrenceEndDate: body.RecurrenceEndDate,
+		RemindAt: body.RemindAt, ReminderEnabled: body.ReminderEnabled, ReminderOffsetDays: body.ReminderOffsetDays,
 		Location: body.Location, LocationURL: body.LocationURL,
 	})
 	if err != nil {
@@ -727,6 +729,21 @@ func (a *API) listTasks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
 }
 
+func (a *API) calendar(w http.ResponseWriter, r *http.Request) {
+	user, ok := userFromRequest(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	q := r.URL.Query()
+	res, err := a.Store.Calendar(user.ID, q.Get("from"), q.Get("to"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func parseID(r *http.Request) (int64, error) {
 	return strconv.ParseInt(r.PathValue("id"), 10, 64)
 }
@@ -750,22 +767,41 @@ func (a *API) getTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"task": t})
 }
 
+type optionalJSONString struct {
+	Set   bool
+	Value *string
+}
+
+func (o *optionalJSONString) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	if string(data) == "null" {
+		o.Value = nil
+		return nil
+	}
+	var v string
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	o.Value = &v
+	return nil
+}
+
 type updateReq struct {
-	Title              *string `json:"title"`
-	CategoryID         *int64  `json:"category_id"`
-	Notes              *string `json:"notes"`
-	Priority           *string `json:"priority"`
-	DueAt              *string `json:"due_at"`
-	DueTime            *string `json:"due_time"`
-	Recurrence         *string `json:"recurrence"`
-	RecurrenceAnchor   *string `json:"recurrence_anchor"`
-	RecurrenceEndDate  *string `json:"recurrence_end_date"`
-	DeferredUntil      *string `json:"deferred_until"`
-	RemindAt           *string `json:"remind_at"`
-	ReminderEnabled    *bool   `json:"reminder_enabled"`
-	ReminderOffsetDays *int    `json:"reminder_offset_days"`
-	Location           *string `json:"location"`
-	LocationURL        *string `json:"location_url"`
+	Title              *string            `json:"title"`
+	CategoryID         *int64             `json:"category_id"`
+	Notes              *string            `json:"notes"`
+	Priority           *string            `json:"priority"`
+	DueAt              *string            `json:"due_at"`
+	DueTime            *string            `json:"due_time"`
+	Recurrence         *string            `json:"recurrence"`
+	RecurrenceAnchor   *string            `json:"recurrence_anchor"`
+	RecurrenceEndDate  optionalJSONString `json:"recurrence_end_date"`
+	DeferredUntil      *string            `json:"deferred_until"`
+	RemindAt           *string            `json:"remind_at"`
+	ReminderEnabled    *bool              `json:"reminder_enabled"`
+	ReminderOffsetDays *int               `json:"reminder_offset_days"`
+	Location           *string            `json:"location"`
+	LocationURL        *string            `json:"location_url"`
 }
 
 func (a *API) updateTask(w http.ResponseWriter, r *http.Request) {
@@ -784,11 +820,19 @@ func (a *API) updateTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
+	var recurrenceEndDate *string
+	if body.RecurrenceEndDate.Set {
+		v := ""
+		if body.RecurrenceEndDate.Value != nil {
+			v = *body.RecurrenceEndDate.Value
+		}
+		recurrenceEndDate = &v
+	}
 	t, err := a.Store.UpdateTask(id, store.UpdateInput{
 		UserID: user.ID,
 		Title:  body.Title, CategoryID: body.CategoryID, Notes: body.Notes, Priority: body.Priority,
 		DueAt: body.DueAt, DueTime: body.DueTime, Recurrence: body.Recurrence, RecurrenceAnchor: body.RecurrenceAnchor,
-		RecurrenceEndDate: body.RecurrenceEndDate, DeferredUntil: body.DeferredUntil,
+		RecurrenceEndDate: recurrenceEndDate, DeferredUntil: body.DeferredUntil,
 		RemindAt: body.RemindAt, ReminderEnabled: body.ReminderEnabled, ReminderOffsetDays: body.ReminderOffsetDays,
 		Location: body.Location, LocationURL: body.LocationURL,
 	})

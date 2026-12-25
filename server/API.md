@@ -153,24 +153,85 @@ Body (all optional except `title`):
 ```json
 { "client_op_id": "uuid", "title": "Pay rent", "category_id": 2,
   "notes": "", "priority": "none|flag", "due_at": "2026-11-07",
-  "due_time": "15:00", "recurrence": "monthly", "location": "Cairo Tower",
-  "location_url": "optional custom URL" }
+  "due_time": "15:00", "recurrence": "monthly",
+  "recurrence_anchor": "fixed|completion", "recurrence_end_date": "2027-02-21",
+  "location": "Cairo Tower", "location_url": "optional custom URL" }
 ```
 
-Empty title / bad priority / bad recurrence / bad `due_time` / unknown
-`category_id` → `400`. If `client_op_id` was already processed, returns
-`200 {"task":<existing>, "deduped":true}` — no duplicate task, no extra
-activity row. A recurring create sets `instance_date = due_at` (or today if
-no due date); the created row is the series root (`instance_of_id` NULL).
+Empty title / bad priority / bad recurrence / bad `due_time` / bad
+`recurrence_end_date` / unknown `category_id` → `400`. `recurrence_end_date`
+is optional and must be a real calendar date (`YYYY-MM-DD`; loose formats and
+non-existent days like `2026-02-30` are rejected). It is inclusive: an
+occurrence whose `instance_date` equals the end date is allowed, the next
+occurrence is not. On create it may not precede the initial recurrence date
+(`due_at` when set, otherwise the account-local today), else `400`; spawned
+instances inherit the root's end date. If `client_op_id` was already
+processed, returns `200 {"task":<existing>, "deduped":true}` — no duplicate
+task, no extra activity row. A recurring create sets `instance_date = due_at`
+(or today if no due date); the created row is the series root
+(`instance_of_id` NULL).
 
 ### `GET /api/tasks/{id}` → `200 {"task":<task>}`; missing → `404`.
 
 ### `PATCH /api/tasks/{id}` → `200 {"task":<task>}`
 Body: any subset of `title, category_id, notes, priority, due_at, due_time,
-recurrence, deferred_until, remind_at, reminder_enabled, reminder_offset_days,
-location, location_url`. Empty string for a
-nullable date/time field clears it. Stamps a new `seq`. Missing → `404`,
+recurrence, recurrence_anchor, recurrence_end_date, deferred_until, remind_at,
+reminder_enabled, reminder_offset_days, location, location_url`. Empty string for a
+nullable date/time field clears it (`recurrence_end_date` also clears on
+explicit JSON `null`; omitted leaves it untouched). `recurrence_end_date` is
+validated as a real `YYYY-MM-DD` on update too; existing tasks and history are never deleted
+or rewritten when the end date changes. Stamps a new `seq`. Missing → `404`,
 invalid values → `400`.
+
+### `GET /api/calendar?from=YYYY-MM-DD&to=YYYY-MM-DD` (auth required)
+
+Range-based Calendar payload in the signed-in user's account timezone.
+
+- `from` and `to` are strict real `YYYY-MM-DD` dates, inclusive, with
+  `from <= to`. Missing/malformed dates, `from > to`, and ranges more than 731
+  days apart → `400` (`range too wide` for the width limit).
+- Response fields are always present and arrays are empty rather than null:
+
+```json
+{
+  "from": "2026-12-01", "to": "2026-12-31", "timezone": "Africa/Cairo",
+  "tasks": [<task>, ...],
+  "series": [{
+    "root_id": 1, "recurrence": "daily", "recurrence_anchor": "fixed",
+    "recurrence_end_date": "2027-02-21", "series_stopped_at": null,
+    "root_task": <task>, "latest": <task>,
+    "occurrences": [{ "id": 4, "instance_date": "2026-12-10", "status": "open" }]
+  }],
+  "activity": [{
+    "id": 77, "task_id": 3, "event": "completed", "note": "",
+    "created_at": "2026-12-01T08:12:00Z", "task": <task>
+  }]
+}
+```
+
+- `tasks`: every task of the user (any status) whose schedule date — the
+  `deferred_until` date for a deferred task with one, otherwise `due_at` — is
+  within `[from, to]`.
+- `series`: one entry per recurring root that has at least one `open` or
+  `deferred` occurrence (root itself or a child with `instance_of_id = root_id`),
+  including series whose root lies outside the range. Series metadata comes
+  from the root. `latest` is the actionable (`open`/`deferred`) occurrence with
+  the greatest (`instance_date`, then `id`), computed from the whole series, or
+  `null`. `occurrences` lists only the persisted instances (root included, any
+  status) whose occurrence date falls inside `[from, to]`, ordered by
+  (`instance_date`, `id`); it exists so the client can suppress a forecast on a
+  date that is already saved. A root without `instance_date` falls back to its
+  `due_at`. Root metadata and `latest` still come from the whole series, so a
+  root outside the range stays resolvable and the client needs no other
+  instance data; response size grows with the range, not with the lifetime of
+  the series.
+- `activity`: the user's `activity_log` rows joined to their task where the
+  account-timezone calendar date of `created_at` falls within `[from, to]`
+  inclusive, ordered by `created_at ASC, id ASC`, each carrying the full
+  associated task.
+- A fixed query count (tasks, series roots, series children, activity) keeps
+  this endpoint free of N+1 queries; all filters are parameterized and scoped
+  by `user_id`.
 
 `location` is free text (address/place name). `location_url` is client-settable;
 when empty/unset and `location` is set, the server computes
@@ -332,7 +393,8 @@ All timestamps RFC3339 server-set; seq contract unchanged — every new write st
 
 - `POST /api/tasks/:id/stop-series` — sets `series_stopped_at` (server now) on this instance and its series root (`instance_of_id` target, or itself when it is the root). Completing or skipping a stopped series spawns nothing. Returns `200 {"task":<task>}`; missing → `404`.
 - `POST /api/tasks/:id/resume-series` — clears `series_stopped_at` on this instance and its root; `skipped` → `open` on resume (done/abandoned stay as history). Returns `200 {"task":<task>}`.
-- `recurrence_anchor` (`fixed|completion`) and `recurrence_end_date` are now accepted on `PATCH /api/tasks/:id`. Spawn logic: `fixed` advances from the previous `instance_date` (or `due_at`); `completion` advances from the completion date in the ledger timezone. Completing an overdue instance spawns exactly one next instance, never a burst.
+- `recurrence_anchor` (`fixed|completion`) and `recurrence_end_date` are accepted on `PATCH /api/tasks/:id`; `recurrence_end_date` is also accepted on `POST /api/tasks`. Spawn logic: `fixed` advances from the previous `instance_date` (or `due_at`); `completion` advances from the completion date in the ledger timezone. Completing an overdue instance spawns exactly one next instance, never a burst. `recurrence_end_date` is inclusive and strictly validated as a real `YYYY-MM-DD`.
+- Successor deduplication: before inserting, `spawnNext` checks whether the series already has a persisted task (a child with `instance_of_id = root_id`, or the root itself) whose `instance_date` is the computed next date **or any date later than the completing occurrence's own occurrence date**. If one exists, no new task is inserted. This applies to both fixed and completion anchors. Consequences: reopening a completed occurrence and completing it again yields exactly one successor; re-completing an earlier occurrence on a later date — which for a completion anchor would compute a later next date — keeps the already-persisted successor's identity and schedule and does not branch the chain; completing the actual successor still spawns its legitimate following occurrence (from the completion date for completion anchors, from `instance_date` for fixed). An existing persisted occurrence is authoritative: it is never duplicated, shifted, or overwritten.
 
 ### Categories
 

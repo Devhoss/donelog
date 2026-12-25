@@ -15,6 +15,8 @@ import { SearchPalette } from './components/SearchPalette';
 import { ExportModal, Toasts, useToasts } from './components/ExportModal';
 import { usePersistedState } from './lib/ui-prefs';
 import { Today, VIEW_LABELS, dayTotals, weekDays, type ViewKey } from './pages/Today';
+import { Calendar } from './pages/Calendar';
+import { historyContextLabel, type HistoryContext } from './components/calendar/format';
 import { Ledger } from './pages/Ledger';
 import { TaskDrawer } from './components/TaskDrawer';
 import { useCompleteTask } from './components/TaskRow';
@@ -37,13 +39,16 @@ import {
 const Review = lazy(() => import('./pages/Review').then((m) => ({ default: m.Review })));
 const SettingsPage = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })));
 
-type View = 'today' | 'ledger' | 'review' | 'settings';
+type View = 'today' | 'calendar' | 'ledger' | 'review' | 'settings';
+
+const VIEW_ORDER: View[] = ['today', 'calendar', 'ledger', 'review', 'settings'];
 
 const PULL_TRIGGER = 56;
 const PULL_MAX = 84;
 
 const TITLES: Record<View, [string, string, string]> = {
   today: ['Today', 'the daily driver', 'Everything due, everything coming, in one calm column.'],
+  calendar: ['Calendar', 'the shape of your time', 'Schedule, history and forecasts side by side.'],
   ledger: ['Ledger', 'the permanent record', 'Every task you finished, deferred or let go — with the reason.'],
   review: ['Review', 'a changelog of a life', 'Recorded work, month by month. Nothing is scored.'],
   settings: ['Settings', 'make it yours', 'Appearance, reminders, categories and the account that owns them.'],
@@ -90,7 +95,7 @@ export function App() {
 
   // The page you were on and the sidebar folds survive a refresh:
   // navigating away and reloading should not dump you back on Today.
-  const [view, setView] = usePersistedState<View>('view', 'today', (v) => v === 'today' || v === 'ledger' || v === 'review' || v === 'settings');
+  const [view, setView] = usePersistedState<View>('view', 'today', (v) => v === 'today' || v === 'calendar' || v === 'ledger' || v === 'review' || v === 'settings');
   const [queued, setQueued] = useState(0);
   const [syncedAt, setSyncedAt] = useState<string | null>(lastSynced.at);
   const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
@@ -111,6 +116,7 @@ export function App() {
   );
   const [daySel, setDaySel] = useState<string | null>(null);
   const [openTaskId, setOpenTaskId] = useState<number | null>(null);
+  const [taskContext, setTaskContext] = useState<HistoryContext | null>(null);
   const [focusTask, setFocusTask] = useState<{ id: number; nonce: number } | null>(null);
   const [undo, setUndo] = useState<{ id: number; title: string } | null>(null);
   const { toasts, push } = useToasts();
@@ -260,9 +266,20 @@ export function App() {
     scrollerRef.current?.scrollTo({ top: 0 });
   }, []);
 
+  const showTask = useCallback((id: number, ctx: HistoryContext | null = null) => {
+    setTaskContext(ctx);
+    setOpenTaskId(id);
+  }, []);
+
+  const closeTask = useCallback(() => {
+    setTaskContext(null);
+    setOpenTaskId(null);
+  }, []);
+
   const refreshAll = useCallback(async () => {
     await Promise.all([
       qc.invalidateQueries({ queryKey: ['tasks'] }),
+      qc.invalidateQueries({ queryKey: ['calendar'] }),
       qc.invalidateQueries({ queryKey: ['categories'] }),
       qc.invalidateQueries({ queryKey: ['review'] }),
       qc.invalidateQueries({ queryKey: ['settings'] }),
@@ -339,7 +356,7 @@ export function App() {
         setShortcutsOpen(false);
         setExportOpen(false);
         setMenuOpen(false);
-        setOpenTaskId(null);
+        closeTask();
         setUndo(null);
         return;
       }
@@ -352,6 +369,7 @@ export function App() {
       if (Date.now() - gAt < 1400) {
         gAt = 0;
         if (k === 't') { setView('today'); return; }
+        if (k === 'c') { setView('calendar'); return; }
         if (k === 'l') { setView('ledger'); return; }
         if (k === 'r') { setView('review'); return; }
         if (k === 's') { setView('settings'); return; }
@@ -371,7 +389,7 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [authed, focusCapture]);
+  }, [authed, focusCapture, closeTask]);
 
   const doReset = useCallback(async () => {
     const auth = captureAuth();
@@ -400,7 +418,7 @@ export function App() {
   }, [qc, push]);
 
   const today = todayInZone(new Date(), timezone);
-  const openTask = openTaskId ? (tasks.data ?? []).find((t) => t.id === openTaskId) ?? null : null;
+  const drawerTask = openTaskId ? (tasks.data ?? []).find((t) => t.id === openTaskId) ?? null : null;
 
   // Month grid for the sidebar calendar, aligned to the account's week start.
   const weekStart = settings.data?.week_start ?? 6;
@@ -497,14 +515,15 @@ export function App() {
       aria-current={view === v}
     >
       {v === 'today' && <IconToday />}
+      {v === 'calendar' && <IconCalendar />}
       {v === 'ledger' && <IconLedger />}
       {v === 'review' && <IconReview />}
       {v === 'settings' && <IconSettings />}
-      {v === 'today' ? 'Today' : v === 'ledger' ? 'Ledger' : v === 'review' ? 'Review' : 'Settings'}
+      {v === 'today' ? 'Today' : v === 'calendar' ? 'Calendar' : v === 'ledger' ? 'Ledger' : v === 'review' ? 'Review' : 'Settings'}
       <span className="n">
-        {v === 'today' ? counts.today : v === 'ledger' ? counts.done : v === 'review' && counts.rate != null ? `${Math.round(counts.rate * 100)}%` : ''}
+        {v === 'today' ? counts.today : v === 'calendar' ? '' : v === 'ledger' ? counts.done : v === 'review' && counts.rate != null ? `${Math.round(counts.rate * 100)}%` : ''}
       </span>
-      <kbd>{v === 'today' ? 'T' : v === 'ledger' ? 'L' : v === 'review' ? 'R' : 'S'}</kbd>
+      <kbd>{v === 'today' ? 'T' : v === 'calendar' ? 'C' : v === 'ledger' ? 'L' : v === 'review' ? 'R' : 'S'}</kbd>
     </button>
   );
 
@@ -534,12 +553,12 @@ export function App() {
       </div>
 
       <nav className="sb-nav" aria-label="Main">
-        {(['today', 'ledger', 'review', 'settings'] as View[]).map(nav)}
+        {VIEW_ORDER.map(nav)}
       </nav>
 
       <div className="sb-body">
-      <button className="sb-head" aria-expanded={calendarOpen} onClick={() => setCalendarOpen((v) => !v)}>
-        <IconCalendar /> Calendar <IconChevronDown className="chev" />
+      <button className="sb-head" aria-expanded={calendarOpen} onClick={() => setCalendarOpen((v) => !v)} title="Quick date picker">
+        <IconCalendar /> Quick date picker <IconChevronDown className="chev" />
       </button>
       <div className="sb-pane" hidden={!calendarOpen}>
         <div className="sb-calhead">{calendar.monthLabel}</div>
@@ -659,7 +678,7 @@ export function App() {
             </div>
           </div>
 
-          {view !== 'settings' && view !== 'review' && (
+          {view !== 'settings' && view !== 'review' && view !== 'calendar' && (
           <header className="masthead">
             <div className="eyebrow">
               <button className="menu-btn" aria-label="Open menu" onClick={() => setMenuOpen(true)}>
@@ -717,7 +736,7 @@ export function App() {
               <Today
                 focusTask={focusTask}
                 onRecorded={showUndo}
-                onOpenTask={(id) => setOpenTaskId(id)}
+                onOpenTask={showTask}
                 activeView={activeView}
                 onViewChange={setActiveView}
                 pinnedViews={pinnedViews}
@@ -728,10 +747,11 @@ export function App() {
               />
             </>
           )}
-          {view === 'ledger' && <Ledger onOpenTask={(id) => setOpenTaskId(id)} onRecorded={showUndo} />}
+          {view === 'calendar' && <Calendar onOpenTask={showTask} />}
+          {view === 'ledger' && <Ledger onOpenTask={showTask} onRecorded={showUndo} />}
           {view === 'review' && (
             <Suspense fallback={<p style={{ color: 'var(--faint)' }}>Loading…</p>}>
-              <Review onOpenTask={(id) => setOpenTaskId(id)} onGoLedger={() => navigate('ledger')} />
+              <Review onOpenTask={showTask} onGoLedger={() => navigate('ledger')} />
             </Suspense>
           )}
           {view === 'settings' && (
@@ -780,7 +800,7 @@ export function App() {
               </span>
               <div className="gl-na">
                 <button className="gl-rec" onClick={() => recordFromGlance(nextTask)}>Record it</button>
-                <button onClick={() => setOpenTaskId(nextTask.id)}>Details</button>
+                <button onClick={() => showTask(nextTask.id)}>Details</button>
               </div>
             </div>
           )}
@@ -803,27 +823,34 @@ export function App() {
         </section>
       </aside>}
 
-      {openTask && (
+      {drawerTask && (
         <>
-          <button className="panel-scrim on" aria-label="Close detail" onClick={() => setOpenTaskId(null)} />
+          <button className="panel-scrim on" aria-label="Close detail" onClick={closeTask} />
+          {taskContext && (
+            <div className="cal-histctx" role="status">
+              <strong>History event</strong>
+              <span>{historyContextLabel(taskContext)}</span>
+            </div>
+          )}
           <TaskDrawer
-            task={openTask}
+            task={drawerTask}
             categories={categories.data ?? []}
-            onClose={() => setOpenTaskId(null)}
+            onClose={closeTask}
             onChanged={(updated: Task) => {
               for (const v of ['today', 'all', 'done', 'open']) {
                 qc.setQueryData(['tasks', v], (old: any) => ((old as any[]) ?? []).map((t: any) => (t.id === updated.id ? updated : t)));
               }
+              void qc.invalidateQueries({ queryKey: ['calendar'] });
             }}
           />
         </>
       )}
 
       <nav className="tabbar" aria-label="Views">
-        {(['today', 'ledger', 'review', 'settings'] as View[]).map((v) => (
+        {VIEW_ORDER.map((v) => (
           <button key={v} aria-selected={view === v} onClick={() => navigate(v)}>
-            {v === 'today' ? <IconToday /> : v === 'ledger' ? <IconLedger /> : v === 'review' ? <IconReview /> : <IconSettings />}
-            {v === 'today' ? 'Today' : v === 'ledger' ? 'Ledger' : v === 'review' ? 'Review' : 'Settings'}
+            {v === 'today' ? <IconToday /> : v === 'calendar' ? <IconCalendar /> : v === 'ledger' ? <IconLedger /> : v === 'review' ? <IconReview /> : <IconSettings />}
+            {v === 'today' ? 'Today' : v === 'calendar' ? 'Calendar' : v === 'ledger' ? 'Ledger' : v === 'review' ? 'Review' : 'Settings'}
           </button>
         ))}
       </nav>
@@ -849,7 +876,7 @@ export function App() {
             <div className="m-b">
               <div className="keys-table" style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '9px 14px', fontSize: 13.5, color: 'var(--dim)' }}>
                 <kbd className="mono">N</kbd><span>Capture a new item</span>
-                <kbd className="mono">G T / L / R / S</kbd><span>Today · Ledger · Review · Settings</span>
+                <kbd className="mono">G T / C / L / R / S</kbd><span>Today · Calendar · Ledger · Review · Settings</span>
                 <kbd className="mono">/</kbd><span>Search the whole ledger</span>
                 <kbd className="mono">E</kbd><span>Export &amp; backup</span>
                 <kbd className="mono">?</kbd><span>This list</span>
