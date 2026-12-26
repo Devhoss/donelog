@@ -7,6 +7,7 @@ import '../util/log_time.dart';
 import 'calendar_models.dart';
 import 'calendar_projection.dart';
 import 'models.dart';
+import 'recurrence_math.dart';
 
 enum CalendarLayer { schedule, history, forecast }
 
@@ -98,6 +99,7 @@ List<CalendarItem> buildCalendarItems(
 }) {
   final from = range.from;
   final to = range.to;
+  if (!isValidCivilDate(from) || !isValidCivilDate(to) || from.compareTo(to) > 0) return const [];
   final zone = (timezone ?? range.timezone).trim().isEmpty ? 'UTC' : (timezone ?? range.timezone);
   final items = <CalendarItem>[];
 

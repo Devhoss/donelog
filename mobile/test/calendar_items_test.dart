@@ -302,6 +302,37 @@ void main() {
       expect(items.single.date, '2027-01-20');
     });
 
+    test('malformed or reversed ranges produce no items', () {
+      Task fallback() => Task(
+            id: 92,
+            title: 'First of March',
+            status: TaskStatus.open,
+            due: DateTime(2027, 3, 1),
+            created: DateTime(2027),
+          );
+      expect(
+        buildCalendarItems(
+          const CalendarRange(from: '2027-02-30', to: '2027-03-01', timezone: 'UTC'),
+          fallbackTasks: [fallback()],
+        ),
+        isEmpty,
+      );
+      expect(
+        buildCalendarItems(
+          const CalendarRange(from: '2027-03-01', to: '2027-02-01', timezone: 'UTC'),
+          fallbackTasks: [fallback()],
+        ),
+        isEmpty,
+      );
+      expect(
+        buildCalendarItems(
+          const CalendarRange(from: '2027-03-01', to: '2027-03-01', timezone: 'UTC'),
+          fallbackTasks: [fallback()],
+        ),
+        hasLength(1),
+      );
+    });
+
     test('items outside the range are excluded', () {
       final fallback = Task(
         id: 91,
