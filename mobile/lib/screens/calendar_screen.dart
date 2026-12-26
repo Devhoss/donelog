@@ -354,22 +354,28 @@ class _CalendarScreenState extends State<CalendarScreen> {
           bottom: _floatingControlsClearance + bottomInset,
           child: _date == store.today
               ? const SizedBox.shrink()
-              : _FloatingPill(
-                  key: const Key('calendar-today'),
-                  icon: AppIconName.clock,
-                  label: 'Today',
-                  onTap: () => _setDate(store.today, store),
+              : ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width - 32),
+                  child: _FloatingPill(
+                    key: const Key('calendar-today'),
+                    icon: AppIconName.clock,
+                    label: 'Today',
+                    onTap: () => _setDate(store.today, store),
+                  ),
                 ),
         ),
         Positioned(
           right: 16,
           bottom: _floatingControlsClearance + bottomInset,
-          child: _FloatingPill(
-            key: const Key('calendar-add'),
-            icon: AppIconName.plus,
-            label: 'Add · ${fmtDay(_date)}',
-            accent: true,
-            onTap: () => showComposer(context, date: _date),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width - 32),
+            child: _FloatingPill(
+              key: const Key('calendar-add'),
+              icon: AppIconName.plus,
+              label: 'Add · ${fmtDay(_date)}',
+              accent: true,
+              onTap: () => showComposer(context, date: _date),
+            ),
           ),
         ),
       ],
@@ -568,9 +574,13 @@ class _CalendarScreenState extends State<CalendarScreen> {
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 6),
       child: Row(
         children: [
-          Text(
-            '${dowName(day).substring(0, 3).toUpperCase()} · ${fmtDay(day).toUpperCase()}',
-            style: logText(size: 10.5, mono: true, letterSpacing: 1.1, color: isToday ? t.accent : t.faint),
+          Flexible(
+            child: Text(
+              '${dowName(day).substring(0, 3).toUpperCase()} · ${fmtDay(day).toUpperCase()}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: logText(size: 10.5, mono: true, letterSpacing: 1.1, color: isToday ? t.accent : t.faint),
+            ),
           ),
           if (isToday) ...[
             const SizedBox(width: 6),
@@ -903,14 +913,16 @@ class _CalendarScreenState extends State<CalendarScreen> {
         behavior: HitTestBehavior.opaque,
         onTap: () => _setDate(day, store),
         child: Container(
-          height: 46,
+          constraints: const BoxConstraints(minHeight: 46),
           margin: const EdgeInsets.all(1.5),
           decoration: BoxDecoration(
             color: selected ? t.accentWash : Colors.transparent,
             borderRadius: BorderRadius.circular(10),
             border: selected ? Border.all(color: t.accent, width: 1.2) : null,
           ),
+          padding: const EdgeInsets.symmetric(vertical: 3),
           child: Column(
+            mainAxisSize: MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Text(
@@ -922,11 +934,10 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 ),
               ),
               const SizedBox(height: 2),
-              SizedBox(
-                height: 8,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
                     if (schedule > 0)
                       Text(
                         '$schedule',
@@ -949,8 +960,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                           border: Border.all(color: t.dim, width: 1.1),
                         ),
                       ),
-                  ],
-                ),
+                ],
               ),
             ],
           ),
@@ -1086,9 +1096,13 @@ class _FloatingPill extends StatelessWidget {
             children: [
               AppIcon(icon, size: 15, color: accent ? t.accentInk : t.text, strokeWidth: 2),
               const SizedBox(width: 6),
-              Text(
-                label,
-                style: logText(size: 12.5, weight: 600, color: accent ? t.accentInk : t.text),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: logText(size: 12.5, weight: 600, color: accent ? t.accentInk : t.text),
+                ),
               ),
             ],
           ),
