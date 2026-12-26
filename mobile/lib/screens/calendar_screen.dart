@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../data/app_store.dart';
@@ -44,10 +46,16 @@ class CalendarScreen extends StatefulWidget {
     super.key,
     required this.onOpenMenu,
     required this.onSearch,
+    this.navBarHeight,
   });
 
   final VoidCallback onOpenMenu;
   final VoidCallback onSearch;
+
+  /// Rendered height of the shell's floating tab bar, including its bottom
+  /// inset. The Add/Today controls are lifted by the actual bar height so
+  /// large-text or gesture-inset layouts never collide with it.
+  final ValueListenable<double>? navBarHeight;
 
   @override
   State<CalendarScreen> createState() => _CalendarScreenState();
@@ -360,37 +368,62 @@ class _CalendarScreenState extends State<CalendarScreen> {
             ],
           ),
         ),
-        Positioned(
-          left: 16,
-          bottom: _floatingControlsClearance + bottomInset,
-          child: _date == store.today
-              ? const SizedBox.shrink()
-              : ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width - 32),
-                  child: _FloatingPill(
-                    key: const Key('calendar-today'),
-                    icon: AppIconName.clock,
-                    label: 'Today',
-                    onTap: () => _setDate(store.today, store),
-                  ),
-                ),
-        ),
-        Positioned(
-          right: 16,
-          bottom: _floatingControlsClearance + bottomInset,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width - 32),
-            child: _FloatingPill(
-              key: const Key('calendar-add'),
-              icon: AppIconName.plus,
-              label: 'Add · ${fmtDay(_date)}',
-              accent: true,
-              onTap: () => showComposer(context, date: _date),
-            ),
-          ),
-        ),
+        ..._floatingControls(context, store, bottomInset, navBar: widget.navBarHeight),
       ],
     );
+  }
+
+  /// The Today and Add pills, positioned above the measured navigation bar
+  /// when the shell provides one (falling back to the safe inset + default bar).
+  List<Widget> _floatingControls(
+    BuildContext context,
+    AppStore store,
+    double bottomInset, {
+    ValueListenable<double>? navBar,
+  }) {
+    Widget todayPill() => _date == store.today
+        ? const SizedBox.shrink()
+        : ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width - 32),
+            child: _FloatingPill(
+              key: const Key('calendar-today'),
+              icon: AppIconName.clock,
+              label: 'Today',
+              onTap: () => _setDate(store.today, store),
+            ),
+          );
+    Widget addPill() => ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width - 32),
+          child: _FloatingPill(
+            key: const Key('calendar-add'),
+            icon: AppIconName.plus,
+            label: 'Add · ${fmtDay(_date)}',
+            accent: true,
+            onTap: () => showComposer(context, date: _date),
+          ),
+        );
+
+    Widget positioned(double bottom, {required bool left, required Widget child}) => left
+        ? Positioned(left: 16, bottom: bottom, child: child)
+        : Positioned(right: 16, bottom: bottom, child: child);
+
+    if (navBar == null) {
+      final bottom = _floatingControlsClearance + bottomInset;
+      return [
+        positioned(bottom, left: true, child: todayPill()),
+        positioned(bottom, left: false, child: addPill()),
+      ];
+    }
+    return [
+      ValueListenableBuilder<double>(
+        valueListenable: navBar,
+        builder: (_, barHeight, _) => positioned(barHeight + 10, left: true, child: todayPill()),
+      ),
+      ValueListenableBuilder<double>(
+        valueListenable: navBar,
+        builder: (_, barHeight, _) => positioned(barHeight + 10, left: false, child: addPill()),
+      ),
+    ];
   }
 
   Widget _header(BuildContext context, AppStore store, LogTokens t) {

@@ -107,7 +107,11 @@ class _TabButton extends StatelessWidget {
               const SizedBox(height: 3),
               Text(
                 tab.label,
-                style: logText(size: 11, weight: 500, color: colour, letterSpacing: .11),
+                textAlign: TextAlign.center,
+                softWrap: true,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: logText(size: 11, weight: 500, color: colour, letterSpacing: .11, height: 1.1),
               ),
             ],
           ),

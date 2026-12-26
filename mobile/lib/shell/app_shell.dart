@@ -52,6 +52,18 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
 
   bool _open = false;
 
+  /// The rendered height of the floating tab bar (bar + its own bottom inset),
+  /// so screens above it can lift their controls by the real space it takes.
+  final GlobalKey _tabBarKey = GlobalKey();
+  final ValueNotifier<double> _tabBarHeight = ValueNotifier<double>(106);
+
+  void _syncTabBarHeight() {
+    final box = _tabBarKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final h = box.size.height;
+    if ((_tabBarHeight.value - h).abs() > .5) _tabBarHeight.value = h;
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -64,6 +76,7 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
   void dispose() {
     _controller.dispose();
     _tabAnim.dispose();
+    _tabBarHeight.dispose();
     super.dispose();
   }
 
@@ -108,6 +121,10 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
 
     final index = store.tabIndex.clamp(0, AppTab.values.length - 1);
     final tab = AppTab.values[index];
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncTabBarHeight();
+    });
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: tokens.isLight ? SystemUiOverlayStyle.dark : SystemUiOverlayStyle.light,
@@ -234,6 +251,7 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
                                   CalendarScreen(
                                     onOpenMenu: _toggleMenu,
                                     onSearch: () => openSearch(context),
+                                    navBarHeight: _tabBarHeight,
                                   ),
                                   LedgerScreen(onSearch: () => openSearch(context)),
                                   const ReviewScreen(),
@@ -281,6 +299,7 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
                         right: 0,
                         bottom: 0,
                         child: FloatingTabBar(
+                          key: _tabBarKey,
                           selected: tab,
                           onSelect: (next) {
                             store.selectTab(next.index);
