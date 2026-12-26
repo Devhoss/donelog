@@ -173,6 +173,31 @@ void main() {
     await _disposeApp(tester);
   });
 
+  testWidgets('leaving a week clears its expanded day', (tester) async {
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    await _openDrawerCalendarPane(tester);
+    await _openCalendar(tester);
+
+    await tester.tap(find.text('Week'));
+    await tester.pumpAndSettle();
+
+    // The demo's today (Sat 28 Nov) has more than three items, so its row
+    // starts collapsed with a "+N more" hint.
+    expect(find.textContaining('more'), findsOneWidget);
+    await tester.tap(find.descendant(of: find.byType(CalendarScreen), matching: find.text('28')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('more'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('calendar-next')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('calendar-prev')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('more'), findsOneWidget);
+
+    await _disposeApp(tester);
+  });
+
   testWidgets('a layer can be switched off and is reported under the header', (tester) async {
     await tester.pumpWidget(_app());
     await tester.pumpAndSettle();

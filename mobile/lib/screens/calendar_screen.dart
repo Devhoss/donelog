@@ -172,7 +172,18 @@ class _CalendarScreenState extends State<CalendarScreen> {
   void _setDate(DateTime date, AppStore store) {
     final next = dateOnly(date);
     if (next == _date) return;
-    setState(() => _date = next);
+    setState(() {
+      _date = next;
+      final expanded = _expandedDay;
+      if (expanded != null && _view == CalendarView.week) {
+        final weekStart = _weekStart(next, store.weekStart);
+        final weekEnd = addDays(weekStart, 6);
+        final expandedDate = DateTime.tryParse(expanded);
+        if (expandedDate == null || expandedDate.isBefore(weekStart) || expandedDate.isAfter(weekEnd)) {
+          _expandedDay = null;
+        }
+      }
+    });
     _reload();
   }
 
@@ -469,6 +480,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
           Row(
             children: [
               _ArrowButton(
+                key: const Key('calendar-prev'),
                 icon: AppIconName.chevronRight,
                 flipped: true,
                 label: 'Previous',
@@ -488,6 +500,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 ),
               ),
               _ArrowButton(
+                key: const Key('calendar-next'),
                 icon: AppIconName.chevronRight,
                 label: 'Next',
                 onTap: () => _shiftPeriod(1, store),
@@ -1029,7 +1042,7 @@ const _monthsFull = [
 ];
 
 class _ArrowButton extends StatelessWidget {
-  const _ArrowButton({required this.icon, required this.onTap, required this.label, this.flipped = false});
+  const _ArrowButton({super.key, required this.icon, required this.onTap, required this.label, this.flipped = false});
 
   final AppIconName icon;
   final VoidCallback onTap;
