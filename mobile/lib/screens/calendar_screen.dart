@@ -24,6 +24,8 @@ CalendarView _viewFromPref(String? value) => switch (value) {
       _ => CalendarView.agenda,
     };
 
+String _weekdayLetter(DateTime day) => const ['S', 'M', 'T', 'W', 'T', 'F', 'S'][day.weekday % 7];
+
 String _layerKey(CalendarLayer layer) => switch (layer) {
       CalendarLayer.schedule => 'schedule',
       CalendarLayer.history => 'history',
@@ -112,8 +114,19 @@ class _CalendarScreenState extends State<CalendarScreen> {
     }
   }
 
-  int _weekStartOffset(DateTime d, String weekStart) =>
-      weekStart == 'Sunday' ? d.weekday % 7 : d.weekday - 1;
+  int _weekStartOffset(DateTime d, String weekStart) {
+    final firstWeekday = switch (weekStart) {
+      'Sunday' => DateTime.sunday,
+      'Monday' => DateTime.monday,
+      'Tuesday' => DateTime.tuesday,
+      'Wednesday' => DateTime.wednesday,
+      'Thursday' => DateTime.thursday,
+      'Friday' => DateTime.friday,
+      'Saturday' => DateTime.saturday,
+      _ => DateTime.monday,
+    };
+    return (d.weekday - firstWeekday + 7) % 7;
+  }
 
   DateTime _weekStart(DateTime d, String weekStart) =>
       addDays(d, -_weekStartOffset(d, weekStart));
@@ -870,9 +883,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
     for (var d = start; !d.isAfter(end); d = addDays(d, 1)) {
       cells.add(d);
     }
-    final weekStart = store.weekStart;
-    final offsets = [for (var i = 0; i < 7; i++) _weekStartOffset(addDays(DateTime(2026, 1, 4), i), weekStart)];
-    final labels = [for (final o in offsets) const ['S', 'M', 'T', 'W', 'T', 'F', 'S'][o]];
+    final labels = [for (var i = 0; i < 7; i++) _weekdayLetter(addDays(start, i))];
     final selectedKey = isoDay(_date);
     final selectedItems = byDay[selectedKey] ?? const <CalendarItem>[];
 
@@ -889,10 +900,14 @@ class _CalendarScreenState extends State<CalendarScreen> {
           children: [
             Row(
               children: [
-                for (final label in labels)
+                for (var i = 0; i < labels.length; i++)
                   Expanded(
                     child: Center(
-                      child: Text(label, style: logText(size: 10.5, mono: true, color: t.faint)),
+                      child: Text(
+                        labels[i],
+                        key: Key('cal-dow-$i'),
+                        style: logText(size: 10.5, mono: true, color: t.faint),
+                      ),
                     ),
                   ),
               ],
