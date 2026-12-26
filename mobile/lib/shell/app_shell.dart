@@ -5,6 +5,7 @@ import '../data/app_store.dart';
 import '../data/avatar_store.dart';
 import '../data/models.dart';
 import '../data/session.dart';
+import '../screens/calendar_screen.dart';
 import '../screens/ledger_screen.dart';
 import '../screens/review_screen.dart';
 import '../screens/search_screen.dart';
@@ -51,6 +52,18 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
 
   bool _open = false;
 
+  /// The rendered height of the floating tab bar (bar + its own bottom inset),
+  /// so screens above it can lift their controls by the real space it takes.
+  final GlobalKey _tabBarKey = GlobalKey();
+  final ValueNotifier<double> _tabBarHeight = ValueNotifier<double>(106);
+
+  void _syncTabBarHeight() {
+    final box = _tabBarKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final h = box.size.height;
+    if ((_tabBarHeight.value - h).abs() > .5) _tabBarHeight.value = h;
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -63,6 +76,7 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
   void dispose() {
     _controller.dispose();
     _tabAnim.dispose();
+    _tabBarHeight.dispose();
     super.dispose();
   }
 
@@ -107,6 +121,10 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
 
     final index = store.tabIndex.clamp(0, AppTab.values.length - 1);
     final tab = AppTab.values[index];
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncTabBarHeight();
+    });
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: tokens.isLight ? SystemUiOverlayStyle.dark : SystemUiOverlayStyle.light,
@@ -166,25 +184,29 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
                   onSelectView: (i) {
                     final view = SavedView.values[i];
                     store.setView(store.view == view ? null : view);
-                    store.selectTab(0);
+                    store.selectTab(AppTab.today.index);
                     _closeMenu();
                   },
                   onTogglePin: (i) => store.togglePinnedView(SavedView.values[i]),
                   selectedDay: store.day?.day,
                   onSelectDay: (day) {
                     store.pickDay(DateTime(store.today.year, store.today.month, day));
-                    store.selectTab(0);
+                    store.selectTab(AppTab.today.index);
+                    _closeMenu();
+                  },
+                  onOpenCalendar: () {
+                    store.openCalendar();
                     _closeMenu();
                   },
                   selectedTag: store.catOf(store.catFilter)?.name,
                   onSelectTag: (name) {
                     final cat = store.cats.where((c) => c.name == name).firstOrNull;
                     store.setCategoryFilter(store.catFilter == cat?.id ? null : cat?.id);
-                    store.selectTab(0);
+                    store.selectTab(AppTab.today.index);
                     _closeMenu();
                   },
                   onSettings: () {
-                    store.selectTab(3);
+                    store.selectTab(AppTab.settings.index);
                     _closeMenu();
                   },
                   topInset: padding.top,
@@ -225,6 +247,11 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
                                   TodayScreen(
                                     onOpenMenu: _toggleMenu,
                                     onSearch: () => openSearch(context),
+                                  ),
+                                  CalendarScreen(
+                                    onOpenMenu: _toggleMenu,
+                                    onSearch: () => openSearch(context),
+                                    navBarHeight: _tabBarHeight,
                                   ),
                                   LedgerScreen(onSearch: () => openSearch(context)),
                                   const ReviewScreen(),
@@ -272,6 +299,7 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
                         right: 0,
                         bottom: 0,
                         child: FloatingTabBar(
+                          key: _tabBarKey,
                           selected: tab,
                           onSelect: (next) {
                             store.selectTab(next.index);

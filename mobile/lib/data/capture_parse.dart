@@ -45,7 +45,7 @@ final RegExp timeRx = RegExp(
   caseSensitive: false,
 );
 final RegExp dateRx = RegExp(
-  r'\b(today|tomorrow|next week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|in \d+ days?|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{1,2})\b',
+  r'\b(today|tomorrow|next week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|in \d+ days?|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]* \d{1,2}(?:,? \d{4})?)\b',
   caseSensitive: false,
 );
 final RegExp recRx = RegExp(r'\b(daily|weekly|monthly|yearly)\b', caseSensitive: false);
@@ -135,15 +135,26 @@ DateTime? resolveDate(String phrase, DateTime today) {
     if (delta == 0) delta = 7;
     return addDays(today, delta);
   }
-  final monthDay = RegExp(r'([a-z]+) (\d{1,2})').firstMatch(lower);
+  final monthDay = RegExp(r'([a-z]+) (\d{1,2})(?:,? (\d{4}))?').firstMatch(lower);
   if (monthDay != null) {
     final month = monthShort.indexWhere(
       (m) => m.toLowerCase() == monthDay.group(1)!.substring(0, 3).toLowerCase(),
     );
-    if (month >= 0) return DateTime(today.year, month + 1, int.parse(monthDay.group(2)!));
+    if (month >= 0) {
+      final year = int.tryParse(monthDay.group(3) ?? '') ?? today.year;
+      return DateTime(year, month + 1, int.parse(monthDay.group(2)!));
+    }
   }
   return null;
 }
+
+/// The date phrase the composer prefills when opened from a Calendar day. The
+/// year is included whenever the day is not in [today]'s year, so the parser
+/// never resolves it to the wrong year.
+String captureDatePhrase(DateTime date, DateTime today) =>
+    date.year == today.year
+        ? '${monthShort[date.month - 1]} ${date.day}'
+        : '${monthShort[date.month - 1]} ${date.day}, ${date.year}';
 
 /// The colour each syntax kind gets in the composer, from `markColor`.
 Color captureTokenColor(CaptureTokenKind kind, Category? cat, LogTokens tokens) =>

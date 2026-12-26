@@ -2,22 +2,12 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../data/app_tab.dart';
 import '../theme/app_theme.dart';
 import '../theme/tokens.dart';
 import 'app_icons.dart';
 
-/// The four destinations of the floating tab bar.
-enum AppTab {
-  today('Today', AppIconName.clock),
-  ledger('Ledger', AppIconName.ledger),
-  review('Review', AppIconName.bars),
-  settings('Settings', AppIconName.gear);
-
-  const AppTab(this.label, this.icon);
-
-  final String label;
-  final AppIconName icon;
-}
+export '../data/app_tab.dart';
 
 /// The hovering bar from the prototype:
 /// `left:14px; right:14px; bottom:14px; padding:7px; border:1px solid var(--line);
@@ -115,9 +105,18 @@ class _TabButton extends StatelessWidget {
             children: [
               AppIcon(tab.icon, size: 21, color: selected ? tokens.accent : tokens.faint),
               const SizedBox(height: 3),
-              Text(
-                tab.label,
-                style: logText(size: 11, weight: 500, color: colour, letterSpacing: .11),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    tab.label,
+                    textAlign: TextAlign.center,
+                    softWrap: false,
+                    maxLines: 1,
+                    style: logText(size: 11, weight: 500, color: colour, letterSpacing: .11),
+                  ),
+                ),
               ),
             ],
           ),

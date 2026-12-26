@@ -5,7 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import '../theme/tokens.dart';
 import '../util/dates.dart';
 import 'api_client.dart';
+import 'calendar_models.dart';
 import 'models.dart';
+import 'task_mapper.dart';
 
 /// Everything the phone needs from the server in one read: the ledger, the
 /// category list and this user's settings.
@@ -83,6 +85,11 @@ class RemoteLedger {
   /// The server's live change feed, so a web tab and this phone stay in step.
   Stream<void> events() => api.events();
 
+  /// One Calendar range from the range endpoint. Does not touch the ledger
+  /// snapshot; the caller caches the returned range.
+  Future<CalendarRange> loadCalendar(String from, String to) async =>
+      CalendarRange.fromJson(await api.calendar(from, to));
+
   Future<void> complete(int id) => api.completeTask(id);
 
   Future<void> reopen(int id) => api.reopenTask(id);
@@ -135,6 +142,8 @@ class RemoteLedger {
     bool flag = false,
     bool remind = false,
     Recurrence rec = Recurrence.none,
+    String recurrenceAnchor = 'fixed',
+    DateTime? recurrenceEnd,
   }) async {
     await api.createTask({
       'title': title,
@@ -143,6 +152,8 @@ class RemoteLedger {
       if (time.isNotEmpty) 'due_time': time,
       'priority': flag ? 'flag' : 'none',
       'recurrence': rec.label,
+      if (rec != Recurrence.none) 'recurrence_anchor': recurrenceAnchor,
+      if (rec != Recurrence.none && recurrenceEnd != null) 'recurrence_end_date': isoDay(recurrenceEnd),
       'reminder_enabled': remind,
     });
   }
@@ -244,29 +255,7 @@ class RemoteLedger {
         ));
         continue;
       }
-      final notes = (row['notes'] as String?)?.trim();
-      tasks.add(Task(
-        id: id,
-        title: title,
-        status: status,
-        cat: cat,
-        flag: row['priority'] == 'flag',
-        due: _day(row['due_at']),
-        time: (row['due_time'] as String?) ?? '',
-        remind: row['reminder_enabled'] == true,
-        reminderOffsetDays: _int(row['reminder_offset_days']) ?? 0,
-        remindAt: _stamp(row['remind_at']),
-        rec: rec,
-        recurrenceAnchor: row['recurrence_anchor'] == 'completion' ? 'completion' : 'fixed',
-        recurrenceEnd: _day(row['recurrence_end_date']),
-        seriesStopped: (row['series_stopped_at'] as String?)?.isNotEmpty == true,
-        deferred: _day(row['deferred_until']),
-        created: _stamp(row['created_at']) ?? DateTime.now(),
-        notes: notes == null || notes.isEmpty ? null : notes,
-        location: (row['location'] as String?)?.trim().isEmpty ?? true
-            ? null
-            : row['location'] as String,
-      ));
+      tasks.add(taskFromRow(row));
     }
     return RemoteSnapshot(
       categories: categories,
@@ -322,12 +311,6 @@ class RemoteLedger {
         'deferred' => TaskStatus.deferred,
         _ => TaskStatus.open,
       };
-
-  /// `due_at` / `deferred_until` are bare `YYYY-MM-DD`.
-  DateTime? _day(Object? raw) {
-    if (raw is! String || raw.isEmpty) return null;
-    return DateTime.tryParse(raw);
-  }
 
   /// Server timestamps are RFC3339 UTC; the phone shows them in local time.
   DateTime? _stamp(Object? raw) {

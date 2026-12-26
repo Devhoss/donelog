@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../data/app_store.dart';
+import '../data/app_tab.dart';
 import '../data/models.dart';
 import '../theme/app_theme.dart';
 import '../theme/tokens.dart';
@@ -41,7 +42,7 @@ class _ReviewScreenState extends State<ReviewScreen> with SingleTickerProviderSt
   void didChangeDependencies() {
     super.didChangeDependencies();
     final tab = AppScope.of(context).tabIndex;
-    if (tab == 2 && _lastTab != 2) _c.forward(from: 0);
+    if (tab == AppTab.review.index && _lastTab != AppTab.review.index) _c.forward(from: 0);
     _lastTab = tab;
   }
 
