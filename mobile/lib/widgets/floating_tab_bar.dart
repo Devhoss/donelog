@@ -105,13 +105,15 @@ class _TabButton extends StatelessWidget {
             children: [
               AppIcon(tab.icon, size: 21, color: selected ? tokens.accent : tokens.faint),
               const SizedBox(height: 3),
-              Text(
-                tab.label,
-                textAlign: TextAlign.center,
-                softWrap: true,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: logText(size: 11, weight: 500, color: colour, letterSpacing: .11, height: 1.1),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  tab.label,
+                  textAlign: TextAlign.center,
+                  softWrap: false,
+                  maxLines: 1,
+                  style: logText(size: 11, weight: 500, color: colour, letterSpacing: .11),
+                ),
               ),
             ],
           ),
