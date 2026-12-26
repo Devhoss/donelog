@@ -1,7 +1,7 @@
 name: donelog
 description: "DoneLog - a personal changelog"
 publish_to: 'none'
-version: 1.1.2+18
+version: 1.2.0+19
 
 environment:
   sdk: ^3.14.0
