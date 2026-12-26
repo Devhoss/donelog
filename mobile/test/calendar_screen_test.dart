@@ -173,6 +173,39 @@ void main() {
     await _disposeApp(tester);
   });
 
+  testWidgets('filter sheet keeps Reset beside Done only while filters changed', (tester) async {
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    await _openDrawerCalendarPane(tester);
+    await _openCalendar(tester);
+
+    await tester.tap(find.byKey(const Key('calendar-filters')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('filters-reset')), findsNothing);
+    expect(find.byKey(const Key('filters-done')), findsOneWidget);
+
+    await tester.tap(find.byType(LogSwitch).first);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('filters-reset')), findsOneWidget);
+    final reset = tester.getRect(find.byKey(const Key('filters-reset')));
+    final done = tester.getRect(find.byKey(const Key('filters-done')));
+    expect(reset.bottom, lessThanOrEqualTo(done.top));
+    expect(reset.left, done.left);
+    expect(reset.right, done.right);
+    expect(done.bottom, lessThanOrEqualTo(MediaQuery.sizeOf(tester.element(find.byKey(const Key('filters-done')))).height));
+
+    await tester.tap(find.byKey(const Key('filters-reset')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('filters-reset')), findsNothing);
+    expect(find.byKey(const Key('filters-done')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('filters-done')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('filters-done')), findsNothing);
+
+    await _disposeApp(tester);
+  });
+
   testWidgets('leaving a week clears its expanded day', (tester) async {
     await tester.pumpWidget(_app());
     await tester.pumpAndSettle();

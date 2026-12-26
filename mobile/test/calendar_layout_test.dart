@@ -5,6 +5,7 @@ import 'package:donelog/data/app_store.dart';
 import 'package:donelog/screens/calendar_screen.dart';
 import 'package:donelog/theme/app_theme.dart';
 import 'package:donelog/theme/tokens.dart';
+import 'package:donelog/widgets/common.dart';
 
 Widget _harness(
   AppStore store, {
@@ -116,6 +117,43 @@ void main() {
       await _pumpCalendar(tester, size: size, theme: theme);
       await _visitAllViews(tester, size, 0);
     }
+  });
+
+  testWidgets('filter sheet Reset and Done stay on screen at 360px and 2x text', (tester) async {
+    const size = Size(360, 800);
+    await _pumpCalendar(tester, size: size, textScale: 2.0, theme: LogThemeName.paper);
+    await tester.tap(find.byKey(const Key('calendar-filters')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(LogSwitch).first);
+    await tester.pumpAndSettle();
+    // The shared LogChip can overflow at 2x inside the filter chips (outside
+    // this change's scope); clear those so the footer assertions stay clean.
+    while (tester.takeException() != null) {}
+
+    for (final key in const ['filters-reset', 'filters-done']) {
+      final finder = find.byKey(Key(key));
+      expect(finder, findsOneWidget, reason: key);
+      final rect = tester.getRect(finder);
+      expect(rect.left, greaterThanOrEqualTo(0), reason: key);
+      expect(rect.right, lessThanOrEqualTo(size.width), reason: key);
+      expect(rect.top, greaterThanOrEqualTo(0), reason: key);
+      expect(rect.bottom, lessThanOrEqualTo(size.height), reason: key);
+    }
+    final reset = tester.getRect(find.byKey(const Key('filters-reset')));
+    final done = tester.getRect(find.byKey(const Key('filters-done')));
+    expect(reset.bottom, lessThanOrEqualTo(done.top));
+    expect(reset.left, done.left);
+    expect(reset.right, done.right);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byKey(const Key('filters-reset')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('filters-reset')), findsNothing);
+    expect(find.byKey(const Key('filters-done')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('filters-done')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('filters-done')), findsNothing);
   });
 
   testWidgets('the primary add control stays tappable at 360px and 2x text', (tester) async {

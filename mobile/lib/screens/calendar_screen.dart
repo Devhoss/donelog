@@ -1493,29 +1493,37 @@ class _FilterSheetState extends State<_FilterSheet> {
             color: t.bg2,
             border: Border(top: BorderSide(color: t.line)),
           ),
-          child: LogButton(
-            'Done',
-            kind: LogButtonKind.primary,
-            expand: true,
-            onTap: () => Navigator.of(context).pop(),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (changed) ...[
+                LogButton(
+                  'Reset filters',
+                  key: const Key('filters-reset'),
+                  kind: LogButtonKind.secondary,
+                  expand: true,
+                  onTap: () {
+                    setState(() {
+                      _layersOff.clear();
+                      _cat = null;
+                      _status = 'all';
+                      _eventsOff.clear();
+                    });
+                    _emit();
+                  },
+                ),
+                const SizedBox(height: 8),
+              ],
+              LogButton(
+                'Done',
+                key: const Key('filters-done'),
+                kind: LogButtonKind.primary,
+                expand: true,
+                onTap: () => Navigator.of(context).pop(),
+              ),
+            ],
           ),
         ),
-        if (changed)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: TextButton(
-              onPressed: () {
-                setState(() {
-                  _layersOff.clear();
-                  _cat = null;
-                  _status = 'all';
-                  _eventsOff.clear();
-                });
-                _emit();
-              },
-              child: Text('Reset filters', style: logText(size: 13, color: t.dim)),
-            ),
-          ),
       ],
     );
   }
