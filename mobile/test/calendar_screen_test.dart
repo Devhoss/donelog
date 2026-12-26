@@ -5,7 +5,6 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:donelog/data/api_client.dart';
 import 'package:donelog/data/app_store.dart';
-import 'package:donelog/data/app_tab.dart';
 import 'package:donelog/data/calendar_models.dart';
 import 'package:donelog/data/models.dart';
 import 'package:donelog/data/remote_ledger.dart';
@@ -14,6 +13,7 @@ import 'package:donelog/main.dart';
 import 'package:donelog/screens/calendar_screen.dart';
 import 'package:donelog/util/dates.dart';
 import 'package:donelog/widgets/common.dart';
+import 'package:donelog/widgets/floating_tab_bar.dart';
 import 'package:donelog/widgets/side_menu.dart';
 
 Widget _app() => DoneLogApp(
@@ -109,6 +109,10 @@ void main() {
     await _openCalendar(tester);
 
     expect(find.text('Agenda'), findsOneWidget);
+    expect(
+      tester.getRect(find.byKey(const Key('calendar-add'))).bottom,
+      lessThanOrEqualTo(tester.getRect(find.byType(FloatingTabBar)).top),
+    );
     await tester.tap(find.text('Day'));
     await tester.pumpAndSettle();
     expect(find.text('SAT · NOV 28'), findsOneWidget);
@@ -129,6 +133,27 @@ void main() {
     await tester.tap(find.byKey(const Key('calendar-today')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('calendar-today')), findsNothing);
+
+    await _disposeApp(tester);
+  });
+
+  testWidgets('floating controls clear the tab bar and gesture inset', (tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.padding = const FakeViewPadding(bottom: 30);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    await _openDrawerCalendarPane(tester);
+    await _openCalendar(tester);
+
+    final add = tester.getRect(find.byKey(const Key('calendar-add')));
+    final bar = tester.getRect(find.byType(FloatingTabBar));
+    expect(add.bottom, lessThanOrEqualTo(bar.top));
+    expect(add.bottom, lessThanOrEqualTo(844 - 30));
+    expect(add.left, greaterThanOrEqualTo(0));
+    expect(add.right, lessThanOrEqualTo(390));
 
     await _disposeApp(tester);
   });

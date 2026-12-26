@@ -292,6 +292,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
     final store = AppScope.of(context);
     final t = LogTokens.of(context);
     final topInset = MediaQuery.paddingOf(context).top;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
     final items = _items(store);
     final byDay = _byDay(items);
     final todayKey = isoDay(store.today);
@@ -350,7 +351,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
         ),
         Positioned(
           left: 16,
-          bottom: 108,
+          bottom: _floatingControlsClearance + bottomInset,
           child: _date == store.today
               ? const SizedBox.shrink()
               : _FloatingPill(
@@ -362,7 +363,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
         ),
         Positioned(
           right: 16,
-          bottom: 108,
+          bottom: _floatingControlsClearance + bottomInset,
           child: _FloatingPill(
             key: const Key('calendar-add'),
             icon: AppIconName.plus,
@@ -1007,6 +1008,10 @@ String _fmtTime(String time, String format) {
   if (h == 0) h = 12;
   return '$h:${parts[1]} $suffix';
 }
+
+/// Distance from the screen bottom (before the safe-area inset) to the floating
+/// controls: clears the tab bar's own padding, pill height and edge gap.
+const double _floatingControlsClearance = 106;
 
 const _monthsFull = [
   'January', 'February', 'March', 'April', 'May', 'June',
