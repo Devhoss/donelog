@@ -216,6 +216,12 @@ class ApiClient {
   Future<List<Map<String, dynamic>>> listTasks() async =>
       _rows(await _send('GET', '/api/tasks?view=all', auth: true), 'tasks');
 
+  /// One Calendar range (`GET /api/calendar?from&to`): range tasks, series
+  /// metadata and activity rows, already scoped to the account's timezone by
+  /// the server. The caller validates the range (at most 731 days apart).
+  Future<Map<String, dynamic>> calendar(String from, String to) async =>
+      _send('GET', '/api/calendar?from=${Uri.encodeQueryComponent(from)}&to=${Uri.encodeQueryComponent(to)}', auth: true);
+
   /// The server's live feed (`/api/events`). One null event per
   /// `tasks_changed` frame, so a caller can re-read the ledger the moment
   /// another device writes. Bearer auth because EventSource cannot send

@@ -10,9 +10,12 @@ import 'screens/auth_screen.dart';
 import 'shell/app_shell.dart';
 import 'theme/app_theme.dart';
 import 'theme/tokens.dart';
+import 'util/log_time.dart';
 import 'widgets/common.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  initLogTimezones();
   runApp(const DoneLogApp());
 }
 
@@ -29,7 +32,7 @@ class DoneLogApp extends StatefulWidget {
   State<DoneLogApp> createState() => _DoneLogAppState();
 }
 
-class _DoneLogAppState extends State<DoneLogApp> {
+class _DoneLogAppState extends State<DoneLogApp> with WidgetsBindingObserver {
   late final AppStore _store = widget.store ?? AppStore();
   late final SessionController _session = widget.session ?? SessionController();
   late final AvatarStore _avatar = AvatarStore(session: _session);
@@ -38,8 +41,14 @@ class _DoneLogAppState extends State<DoneLogApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _session.addListener(_onSession);
     _session.restore();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _store.refreshToday();
   }
 
   /// The signed-in session owns the ledger: bind the store to the server as
@@ -65,6 +74,7 @@ class _DoneLogAppState extends State<DoneLogApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _session.removeListener(_onSession);
     _avatar.dispose();
     _store.dispose();

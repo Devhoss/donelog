@@ -58,6 +58,8 @@ class Task {
     this.recurrenceEnd,
     this.seriesStopped = false,
     this.deferred,
+    this.instanceOfId,
+    this.instanceDate,
     required this.created,
     this.notes,
     this.location,
@@ -90,6 +92,13 @@ class Task {
   /// The series was stopped: recording or skipping will not spawn another.
   bool seriesStopped;
   DateTime? deferred;
+
+  /// Series root this task is an instance of; null for a root or a one-off.
+  int? instanceOfId;
+
+  /// The occurrence date this instance belongs to (the root's first date, or
+  /// the date the server spawned a child for).
+  DateTime? instanceDate;
   DateTime created;
   String? notes;
   String? location;

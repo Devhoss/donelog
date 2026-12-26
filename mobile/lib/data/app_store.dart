@@ -4,7 +4,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme/tokens.dart';
 import '../util/dates.dart';
+import '../util/log_time.dart';
 import 'api_client.dart';
+import 'calendar_models.dart';
+import 'calendar_repository.dart';
 import 'capture_parse.dart';
 import 'demo_data.dart';
 import 'models.dart';
@@ -36,7 +39,7 @@ class TaskGroup {
 /// The whole demo engine, ported from the prototype's `STATE` + render
 /// functions into one observable store. Screens read it; widgets call it.
 class AppStore extends ChangeNotifier {
-  AppStore({DateTime? today}) : today = dateOnly(today ?? demoToday) {
+  AppStore({DateTime? today}) : _today = dateOnly(today ?? demoToday) {
     cats = demoCategories();
     tasks = demoTasks(this.today);
     ledger = demoLedger(this.today);
@@ -44,7 +47,10 @@ class AppStore extends ChangeNotifier {
     syncedAt = timeOf(DateTime.now());
   }
 
-  final DateTime today;
+  DateTime _today;
+  DateTime get today => _today;
+
+  Timer? _midnightTimer;
 
   LogThemeName theme = LogThemeName.ink;
   LogAccent accent = LogAccent.blue;
@@ -95,6 +101,9 @@ class AppStore extends ChangeNotifier {
   /// When set, every read and write goes through the server instead of the
   /// demo engine below.
   RemoteLedger? _remote;
+
+  /// Range-scoped Calendar reads for the signed-in account (in-memory cache).
+  CalendarRepository? _calendar;
   bool loading = false;
   final Map<int, Timer> _catTimers = {};
 
@@ -113,6 +122,17 @@ class AppStore extends ChangeNotifier {
   /// The server ledger, for the pieces that talk to it directly (attachments).
   RemoteLedger? get remote => _remote;
 
+  /// Range-scoped Calendar reads (calendar endpoint) with an in-memory cache.
+  CalendarRepository? get calendar => _calendar;
+
+  /// Read one Calendar range. Delegates to the signed-in account's repository
+  /// when there is one; the demo store has no server range.
+  Future<CalendarRange?> loadCalendarRange(String from, String to) async {
+    final repository = _calendar;
+    if (repository == null) return null;
+    return repository.load(from, to);
+  }
+
   final List<ToastMessage> toasts = [];
   int _toastId = 0;
   final Map<int, Timer> _toastTimers = {};
@@ -123,6 +143,7 @@ class AppStore extends ChangeNotifier {
   /// ledger and read it once.
   Future<void> attachRemote(RemoteLedger remote) async {
     _remote = remote;
+    _calendar = CalendarRepository(remote);
     _liveWanted = true;
     await _uiPrefs.load();
     _pendingId = 0;
@@ -148,7 +169,9 @@ class AppStore extends ChangeNotifier {
   void detachRemote() {
     _liveWanted = false;
     _stopLive();
+    _stopMidnightTimer();
     _remote = null;
+    _calendar = null;
     for (final timer in _catTimers.values) {
       timer.cancel();
     }
@@ -172,6 +195,34 @@ class AppStore extends ChangeNotifier {
     if (remote != null) _runRemote((r) => r.patchTask(task));
   }
 
+  /// Recompute the account-local today and roll the timer to the next
+  /// account-local midnight. Called after loading, on resume and by the timer;
+  /// never uses the phone's own timezone.
+  void refreshToday({DateTime? nowUtc}) {
+    final now = nowUtc ?? DateTime.now().toUtc();
+    final next = accountToday(timezone, nowUtc: now);
+    if (next != _today) {
+      _today = next;
+      notifyListeners();
+    }
+    _scheduleMidnightRollover(now);
+  }
+
+  void _scheduleMidnightRollover(DateTime nowUtc) {
+    _midnightTimer?.cancel();
+    _midnightTimer = null;
+    if (_remote == null) return;
+    final delay = nextAccountMidnight(nowUtc, timezone).difference(nowUtc);
+    _midnightTimer = Timer(delay + const Duration(seconds: 1), () {
+      refreshToday();
+    });
+  }
+
+  void _stopMidnightTimer() {
+    _midnightTimer?.cancel();
+    _midnightTimer = null;
+  }
+
   /// Read the whole ledger again: pull-to-refresh and after every write.
   Future<void> refresh() async {
     if (_remote == null) {
@@ -192,6 +243,7 @@ class AppStore extends ChangeNotifier {
       activity = {};
       _applySettings(snapshot.settings);
       timezone = snapshot.user.timezone;
+      refreshToday();
       unawaited(LocalReminders.sync(tasks, enabled: phoneReminders));
       loadError = false;
       loadErrorText = null;
@@ -709,6 +761,8 @@ class AppStore extends ChangeNotifier {
     bool flag = false,
     bool remind = false,
     Recurrence rec = Recurrence.none,
+    String recurrenceAnchor = 'fixed',
+    DateTime? recurrenceEnd,
   }) {
     // "Remind me by default" is the account's own default for new tasks.
     final reminder = remind || reminders;
@@ -724,6 +778,8 @@ class AppStore extends ChangeNotifier {
         flag: flag,
         remind: reminder,
         rec: rec,
+        recurrenceAnchor: recurrenceAnchor,
+        recurrenceEnd: recurrenceEnd,
         created: today,
       ));
       showToast('Saving…');
@@ -736,6 +792,8 @@ class AppStore extends ChangeNotifier {
             flag: flag,
             remind: reminder,
             rec: rec,
+            recurrenceAnchor: recurrenceAnchor,
+            recurrenceEnd: recurrenceEnd,
           ));
       return;
     }
@@ -1287,6 +1345,7 @@ class AppStore extends ChangeNotifier {
   @override
   void dispose() {
     _stopLive();
+    _stopMidnightTimer();
     for (final timer in _toastTimers.values) {
       timer.cancel();
     }
