@@ -94,7 +94,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
       unawaited(_load(store));
       return;
     }
-    if (store.syncedAt != _lastSyncedAt) {
+    if (store.dataRevision != _lastRevision) {
       _lastRevision = store.dataRevision;
       unawaited(_load(store));
       return;
@@ -207,8 +207,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
   }
 
   List<CalendarItem> _items(AppStore store) {
-    final range = _range;
-    if (range == null) return const [];
+    final range = _visibleRange(store);
     final all = buildCalendarItems(
       range,
       fallbackTasks: store.tasks,
@@ -219,6 +218,19 @@ class _CalendarScreenState extends State<CalendarScreen> {
       for (final item in all)
         if (_visible(item)) item,
     ];
+  }
+
+  /// The server range when it matches the visible window; otherwise a local
+  /// shell over the window so Schedule can still be drawn from the in-memory
+  /// task list while the calendar endpoint is loading or failing.
+  CalendarRange _visibleRange(AppStore store) {
+    final (from, to) = _window(store);
+    final key = '${isoDay(from)}|${isoDay(to)}';
+    final range = _range;
+    if (range != null && range.from == isoDay(from) && range.to == isoDay(to) && _rangeKey == key) {
+      return range;
+    }
+    return CalendarRange(from: isoDay(from), to: isoDay(to), timezone: store.timezone);
   }
 
   bool _visible(CalendarItem item) {
@@ -325,8 +337,8 @@ class _CalendarScreenState extends State<CalendarScreen> {
                     setState(() => _error = false);
                     store.showToast('Showing what is on this phone', warn: true);
                   },
-                )
-              else if (_loading && _range == null)
+                ),
+              if (_loading && _range == null && !_error)
                 const Padding(
                   padding: EdgeInsets.fromLTRB(16, 48, 16, 0),
                   child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
@@ -488,7 +500,6 @@ class _CalendarScreenState extends State<CalendarScreen> {
     Map<String, List<CalendarItem>> byDay,
     String todayKey,
   ) {
-    if (_range == null) return const [SizedBox(height: 40)];
     switch (_view) {
       case CalendarView.agenda:
         return _agenda(context, store, t, byDay, todayKey);
