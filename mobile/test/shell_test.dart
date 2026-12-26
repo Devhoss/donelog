@@ -76,6 +76,18 @@ void main() {
       expect(resolveDate('Dec 5', today), DateTime(2026, 12, 5));
       expect(resolveDate('whenever', today), isNull);
     });
+
+    test('reads an explicit year and prefills dates outside the current year', () {
+      final today = DateTime(2026, 12, 26);
+      expect(resolveDate('Jan 5, 2027', today), DateTime(2027, 1, 5));
+      expect(resolveDate('Jan 5 2027', today), DateTime(2027, 1, 5));
+      expect(resolveDate('Jan 5', today), DateTime(2026, 1, 5));
+      expect(parseCapture('Water plants Jan 5, 2027 09:00').dateText, 'Jan 5, 2027');
+      expect(parseCapture('Water plants Jan 5, 2027 09:00').title, 'Water plants');
+      expect(captureDatePhrase(DateTime(2027, 1, 5), today), 'Jan 5, 2027');
+      expect(captureDatePhrase(DateTime(2026, 11, 28), today), 'Nov 28');
+      expect(resolveDate(captureDatePhrase(DateTime(2027, 1, 5), today), today), DateTime(2027, 1, 5));
+    });
   });
 
   group('store', () {

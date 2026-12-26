@@ -77,7 +77,7 @@ class _ComposerSheetState extends State<_ComposerSheet> {
     final store = widget.store;
     final activeCats = store.cats.where((c) => !c.archived).toList();
     final controller = _controller ??= (HighlightingController(cats: activeCats, tokens: t)
-      ..text = widget.date == null ? '' : '${monthShort[widget.date!.month - 1]} ${widget.date!.day} ');
+      ..text = widget.date == null ? '' : '${captureDatePhrase(widget.date!, widget.store.today)} ');
     final parsed = parseCapture(controller.text);
     final cat = categoryFor(activeCats, parsed.categoryName);
     final canLog = !parsed.isEmpty;
