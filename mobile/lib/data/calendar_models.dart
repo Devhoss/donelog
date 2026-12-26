@@ -47,19 +47,21 @@ class CalendarSeries {
 
   factory CalendarSeries.fromJson(Map<String, dynamic> json) {
     final root = json['root_task'];
+    final rootMap = root is Map ? root.cast<String, dynamic>() : null;
     final latest = json['latest'];
     final occurrences = json['occurrences'];
+    final anchor = json['recurrence_anchor'] ?? rootMap?['recurrence_anchor'];
     return CalendarSeries(
       rootId: mapInt(json['root_id']) ?? 0,
       recurrence: Recurrence.fromLabel((json['recurrence'] as String?) ?? 'none'),
-      recurrenceAnchor: json['recurrence_anchor'] == 'completion' ? 'completion' : 'fixed',
+      recurrenceAnchor: anchor == 'completion' ? 'completion' : 'fixed',
       recurrenceEndDate: (json['recurrence_end_date'] as String?)?.isNotEmpty == true
           ? json['recurrence_end_date'] as String
           : null,
       seriesStoppedAt: (json['series_stopped_at'] as String?)?.isNotEmpty == true
           ? json['series_stopped_at'] as String
           : null,
-      rootTask: root is Map ? taskFromRow(root.cast<String, dynamic>()) : _placeholderTask(),
+      rootTask: rootMap != null ? taskFromRow(rootMap) : _placeholderTask(),
       latest: latest is Map ? taskFromRow(latest.cast<String, dynamic>()) : null,
       occurrences: [
         if (occurrences is List)

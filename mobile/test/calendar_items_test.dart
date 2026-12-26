@@ -121,6 +121,23 @@ void main() {
       expect(range.seriesForTask(range.tasks.first), isNull);
     });
 
+    test('series anchor falls back to the root task only when missing', () {
+      CalendarSeries parse(Object? seriesAnchor, String rootAnchor) => CalendarSeries.fromJson({
+            'root_id': 10,
+            'recurrence': 'weekly',
+            'recurrence_anchor': seriesAnchor,
+            'root_task': _row(id: 10, recurrence: 'weekly', anchor: rootAnchor),
+            'latest': _row(id: 10, recurrence: 'weekly', anchor: rootAnchor, instanceDate: '2027-01-09'),
+            'occurrences': const [],
+          });
+
+      expect(parse(null, 'completion').isCompletionAnchor, isTrue);
+      expect(parse('fixed', 'completion').isCompletionAnchor, isFalse);
+      expect(parse('completion', 'fixed').isCompletionAnchor, isTrue);
+      expect(parse(null, 'fixed').isCompletionAnchor, isFalse);
+      expect(parse(null, 'nonsense').isCompletionAnchor, isFalse);
+    });
+
     test('a stopped series reports stopped', () {
       final series = CalendarSeries.fromJson({
         'root_id': 10,
