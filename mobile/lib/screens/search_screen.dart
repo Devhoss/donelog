@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../data/app_store.dart';
+import '../data/app_tab.dart';
 import '../data/demo_data.dart' show EmptyCopy;
 import '../data/models.dart';
 import '../theme/app_theme.dart';
@@ -129,7 +130,7 @@ class _SearchScreenState extends State<_SearchScreen> {
                     onTap: () {
                       final id = task.id;
                       Navigator.of(context).pop();
-                      store.selectTab(0);
+                      store.selectTab(AppTab.today.index);
                       final current = store.taskOf(id);
                       if (current != null) showTaskSheet(context, task: current);
                     },
@@ -150,7 +151,7 @@ class _SearchScreenState extends State<_SearchScreen> {
                   for (final entry in closed) _ResultRow(
                     onTap: () {
                       Navigator.of(context).pop();
-                      store.selectTab(1);
+                      store.selectTab(AppTab.ledger.index);
                       showTaskSheet(context, entry: entry);
                     },
                     leading: _Tick(status: entry.status),

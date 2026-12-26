@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../data/api_client.dart';
 import '../data/app_store.dart';
+import '../data/app_tab.dart';
 import '../data/capture_parse.dart';
 import '../data/models.dart';
 import '../theme/app_theme.dart';
@@ -18,15 +19,19 @@ import 'common.dart';
 
 // ------------------------------------------------------------------ composer
 
-Future<void> showComposer(BuildContext context) {
+Future<void> showComposer(BuildContext context, {DateTime? date}) {
   final store = AppScope.of(context);
-  return showLogSheet(context, (ctx) => _ComposerSheet(store: store));
+  return showLogSheet(context, (ctx) => _ComposerSheet(store: store, date: date));
 }
 
 class _ComposerSheet extends StatefulWidget {
-  const _ComposerSheet({required this.store});
+  const _ComposerSheet({required this.store, this.date});
 
   final AppStore store;
+
+  /// When the Calendar opens the composer, its selected day prefills the
+  /// sentence so the target date is visible before typing.
+  final DateTime? date;
 
   @override
   State<_ComposerSheet> createState() => _ComposerSheetState();
@@ -71,7 +76,8 @@ class _ComposerSheetState extends State<_ComposerSheet> {
     final t = LogTokens.of(context);
     final store = widget.store;
     final activeCats = store.cats.where((c) => !c.archived).toList();
-    final controller = _controller ??= HighlightingController(cats: activeCats, tokens: t);
+    final controller = _controller ??= (HighlightingController(cats: activeCats, tokens: t)
+      ..text = widget.date == null ? '' : '${monthShort[widget.date!.month - 1]} ${widget.date!.day} ');
     final parsed = parseCapture(controller.text);
     final cat = categoryFor(activeCats, parsed.categoryName);
     final canLog = !parsed.isEmpty;
@@ -1332,7 +1338,7 @@ Future<void> showMonthAction(BuildContext context, String monthKeyValue) async {
           _Action('Open ${monthLabel(monthKeyValue)} in the Ledger', AppIconName.ledger, () {
             Navigator.of(ctx).pop();
             store.openMonthInLedger(monthKeyValue);
-            store.selectTab(1);
+            store.selectTab(AppTab.ledger.index);
           }),
         ],
       ));

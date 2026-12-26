@@ -58,6 +58,7 @@ class SideMenu extends StatelessWidget {
     required this.selectedTag,
     required this.onSelectTag,
     required this.onSelectDay,
+    required this.onOpenCalendar,
     required this.onSettings,
     this.selectedDay,
     this.avatarBytes,
@@ -96,6 +97,7 @@ class SideMenu extends StatelessWidget {
   final ValueChanged<String> onSelectTag;
   final ValueChanged<int> onSelectDay;
   final int? selectedDay;
+  final VoidCallback onOpenCalendar;
   final VoidCallback onSettings;
   final double topInset;
 
@@ -150,15 +152,22 @@ class SideMenu extends StatelessWidget {
                     ),
                     _Pane(
                       open: openPane == MenuPane.calendar,
-                      child: _MiniCalendar(
-                        monthLabel: monthLabel,
-                        today: today,
-                        daysInMonth: daysInMonth,
-                        firstWeekday: firstWeekday,
-                        markedDays: markedDays,
-                        selectedDay: selectedDay,
-                        onSelectDay: onSelectDay,
-                        tokens: tokens,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _MiniCalendar(
+                            monthLabel: monthLabel,
+                            today: today,
+                            daysInMonth: daysInMonth,
+                            firstWeekday: firstWeekday,
+                            markedDays: markedDays,
+                            selectedDay: selectedDay,
+                            onSelectDay: onSelectDay,
+                            tokens: tokens,
+                          ),
+                          const SizedBox(height: 2),
+                          _OpenCalendarRow(onTap: onOpenCalendar, tokens: tokens),
+                        ],
                       ),
                     ),
                     _MenuItem(
@@ -351,6 +360,43 @@ class _Pane extends StatelessWidget {
         curve: LogMotion.spring,
         alignment: Alignment.topCenter,
         child: open ? child : const SizedBox(width: double.infinity),
+      ),
+    );
+  }
+}
+
+/// The pane's explicit way into the Calendar: the mini-grid above keeps its
+/// existing Today-filter behaviour.
+class _OpenCalendarRow extends StatelessWidget {
+  const _OpenCalendarRow({required this.onTap, required this.tokens});
+
+  final VoidCallback onTap;
+  final LogTokens tokens;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: 'Open Calendar',
+      child: GestureDetector(
+        key: const Key('open-calendar'),
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            border: Border.all(color: Colors.white.withValues(alpha: .24)),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              AppIcon(AppIconName.calendar, size: 15, color: Colors.white, strokeWidth: 1.8),
+              const SizedBox(width: 7),
+              Text('Open Calendar', style: logText(size: 12.5, weight: 600, color: Colors.white)),
+            ],
+          ),
+        ),
       ),
     );
   }

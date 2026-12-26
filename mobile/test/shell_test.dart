@@ -6,6 +6,7 @@ import 'package:donelog/data/capture_parse.dart';
 import 'package:donelog/data/models.dart';
 import 'package:donelog/data/session.dart';
 import 'package:donelog/main.dart';
+import 'package:donelog/screens/calendar_screen.dart';
 import 'package:donelog/screens/ledger_screen.dart';
 import 'package:donelog/screens/review_screen.dart';
 import 'package:donelog/screens/settings_screen.dart';
@@ -140,29 +141,36 @@ void main() {
   });
 
   group('shell', () {
-    testWidgets('four destinations switch the visible screen', (tester) async {
+    testWidgets('five destinations switch the visible screen', (tester) async {
       await tester.pumpWidget(_app());
       await tester.pumpAndSettle();
 
       for (final tab in AppTab.values) {
         expect(_tabLabel(tab.label), findsOneWidget);
       }
+      expect(AppTab.values.length, 5);
+      expect(AppTab.calendar.index, 1);
       expect(_visibleTab(tester), 0);
       expect(find.byType(TodayScreen), findsOneWidget);
 
+      await tester.tap(_tabLabel('Calendar'));
+      await tester.pumpAndSettle();
+      expect(_visibleTab(tester), AppTab.calendar.index);
+      expect(find.byType(CalendarScreen), findsOneWidget);
+
       await tester.tap(_tabLabel('Ledger'));
       await tester.pumpAndSettle();
-      expect(_visibleTab(tester), 1);
+      expect(_visibleTab(tester), AppTab.ledger.index);
       expect(find.byType(LedgerScreen), findsOneWidget);
 
       await tester.tap(_tabLabel('Review'));
       await tester.pumpAndSettle();
-      expect(_visibleTab(tester), 2);
+      expect(_visibleTab(tester), AppTab.review.index);
       expect(find.byType(ReviewScreen), findsOneWidget);
 
       await tester.tap(_tabLabel('Settings'));
       await tester.pumpAndSettle();
-      expect(_visibleTab(tester), 3);
+      expect(_visibleTab(tester), AppTab.settings.index);
       expect(find.byType(SettingsScreen), findsOneWidget);
 
       await _disposeApp(tester);
@@ -204,7 +212,7 @@ void main() {
 
       // Calendar is collapsed on a fresh drawer, so Views/Tags fit on screen.
       expect(find.text('NOVEMBER 2026'), findsNothing);
-      await tester.tap(find.text('Calendar'));
+      await tester.tap(find.descendant(of: find.byType(SideMenu), matching: find.text('Calendar')));
       await tester.pumpAndSettle();
       expect(find.text('NOVEMBER 2026'), findsOneWidget);
 

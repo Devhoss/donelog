@@ -6,6 +6,7 @@ import '../theme/tokens.dart';
 import '../util/dates.dart';
 import '../util/log_time.dart';
 import 'api_client.dart';
+import 'app_tab.dart';
 import 'calendar_models.dart';
 import 'calendar_repository.dart';
 import 'capture_parse.dart';
@@ -305,6 +306,36 @@ class AppStore extends ChangeNotifier {
   }
 
   bool isPinned(SavedView view) => _uiPrefs.pinnedViews.contains(view);
+
+  /// The Calendar's last view (`agenda`, `day`, `week` or `month`).
+  String? get calendarView => _uiPrefs.calendarView;
+
+  void setCalendarView(String view) {
+    _uiPrefs.calendarView = view;
+    unawaited(_uiPrefs.save());
+  }
+
+  /// Calendar layers switched off (`schedule`, `history`, `forecast`).
+  Set<String> get calendarLayersOff => _uiPrefs.calendarLayersOff;
+
+  void setCalendarLayerOff(String layer, bool off) {
+    if (off) {
+      _uiPrefs.calendarLayersOff.add(layer);
+    } else {
+      _uiPrefs.calendarLayersOff.remove(layer);
+    }
+    notifyListeners();
+    unawaited(_uiPrefs.save());
+  }
+
+  /// A date another surface (drawer, search) wants the Calendar to show.
+  DateTime? calendarFocus;
+
+  void openCalendar({DateTime? date}) {
+    calendarFocus = dateOnly(date ?? today);
+    selectTab(AppTab.calendar.index);
+    notifyListeners();
+  }
 
   /// The drawer section the user last opened, remembered across launches.
   String? get openPaneKey => _uiPrefs.openPane;
@@ -694,7 +725,7 @@ class AppStore extends ChangeNotifier {
   void touch() => notifyListeners();
 
   void selectTab(int index) {
-    tabIndex = index.clamp(0, 3);
+    tabIndex = index.clamp(0, AppTab.values.length - 1);
     notifyListeners();
   }
 

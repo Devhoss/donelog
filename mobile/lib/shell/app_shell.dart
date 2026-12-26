@@ -5,6 +5,7 @@ import '../data/app_store.dart';
 import '../data/avatar_store.dart';
 import '../data/models.dart';
 import '../data/session.dart';
+import '../screens/calendar_screen.dart';
 import '../screens/ledger_screen.dart';
 import '../screens/review_screen.dart';
 import '../screens/search_screen.dart';
@@ -166,25 +167,29 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
                   onSelectView: (i) {
                     final view = SavedView.values[i];
                     store.setView(store.view == view ? null : view);
-                    store.selectTab(0);
+                    store.selectTab(AppTab.today.index);
                     _closeMenu();
                   },
                   onTogglePin: (i) => store.togglePinnedView(SavedView.values[i]),
                   selectedDay: store.day?.day,
                   onSelectDay: (day) {
                     store.pickDay(DateTime(store.today.year, store.today.month, day));
-                    store.selectTab(0);
+                    store.selectTab(AppTab.today.index);
+                    _closeMenu();
+                  },
+                  onOpenCalendar: () {
+                    store.openCalendar();
                     _closeMenu();
                   },
                   selectedTag: store.catOf(store.catFilter)?.name,
                   onSelectTag: (name) {
                     final cat = store.cats.where((c) => c.name == name).firstOrNull;
                     store.setCategoryFilter(store.catFilter == cat?.id ? null : cat?.id);
-                    store.selectTab(0);
+                    store.selectTab(AppTab.today.index);
                     _closeMenu();
                   },
                   onSettings: () {
-                    store.selectTab(3);
+                    store.selectTab(AppTab.settings.index);
                     _closeMenu();
                   },
                   topInset: padding.top,
@@ -223,6 +228,10 @@ class _AppShellState extends State<AppShell> with TickerProviderStateMixin {
                                 index: index,
                                 children: [
                                   TodayScreen(
+                                    onOpenMenu: _toggleMenu,
+                                    onSearch: () => openSearch(context),
+                                  ),
+                                  CalendarScreen(
                                     onOpenMenu: _toggleMenu,
                                     onSearch: () => openSearch(context),
                                   ),
