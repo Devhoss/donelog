@@ -58,6 +58,11 @@ class AppStore extends ChangeNotifier {
   TaskStyle style = TaskStyle.wash;
 
   bool offline = false;
+
+  /// Bumped after every successful ledger reload so screens that cache server
+  /// ranges (the Calendar) can tell a write happened even when the clock
+  /// string `syncedAt` happens to be in the same minute.
+  int dataRevision = 0;
   bool loadError = false;
   String? loadErrorText;
   bool emptyToday = false;
@@ -250,6 +255,8 @@ class AppStore extends ChangeNotifier {
       loadErrorText = null;
       offline = false;
       queued = 0;
+      _calendar?.cache.clear();
+      dataRevision++;
       syncedAt = timeOf(DateTime.now());
     } on ApiException catch (e) {
       loadError = true;

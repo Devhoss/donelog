@@ -68,7 +68,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
   bool _loading = false;
   bool _error = false;
   String? _errorText;
-  String? _lastSyncedAt;
+  int _lastRevision = -1;
   String? _expandedDay;
 
   @override
@@ -83,7 +83,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
         ..addAll(store.calendarLayersOff);
       _date = dateOnly(store.calendarFocus ?? store.today);
       store.calendarFocus = null;
-      _lastSyncedAt = store.syncedAt;
+      _lastRevision = store.dataRevision;
       unawaited(_load(store));
       return;
     }
@@ -95,7 +95,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
       return;
     }
     if (store.syncedAt != _lastSyncedAt) {
-      _lastSyncedAt = store.syncedAt;
+      _lastRevision = store.dataRevision;
       unawaited(_load(store));
       return;
     }
@@ -269,6 +269,7 @@ class _CalendarScreenState extends State<CalendarScreen> {
   Future<void> _refresh(AppStore store) async {
     await store.refresh();
     if (store.loadError) return;
+    _lastRevision = store.dataRevision;
     await _load(store);
     if (!mounted) return;
     store.showToast(store.offline ? 'Queued 3 · will sync' : 'Synced just now', warn: store.offline);

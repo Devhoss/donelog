@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:donelog/data/api_client.dart';
 import 'package:donelog/data/app_store.dart';
 import 'package:donelog/data/calendar_models.dart';
@@ -29,6 +31,36 @@ class _FakeApi extends ApiClient {
       'series': const [],
       'activity': const [],
     };
+  }
+}
+
+class _SnapshotRemote extends RemoteLedger {
+  _SnapshotRemote() : super(ApiClient(baseUrl: 'http://127.0.0.1:1'));
+
+  int calendarCalls = 0;
+  int loadCalls = 0;
+
+  final StreamController<void> _events = StreamController<void>();
+
+  @override
+  Stream<void> events() => _events.stream;
+
+  @override
+  Future<RemoteSnapshot> load() async {
+    loadCalls++;
+    return const RemoteSnapshot(
+      categories: [],
+      tasks: [],
+      ledger: [],
+      settings: RemoteSettings(),
+      user: ApiUser(id: 1, email: 'qa@example.com', username: 'qa', timezone: 'Africa/Cairo'),
+    );
+  }
+
+  @override
+  Future<CalendarRange> loadCalendar(String from, String to) async {
+    calendarCalls++;
+    return CalendarRange(from: from, to: to, timezone: 'Africa/Cairo');
   }
 }
 
@@ -127,6 +159,32 @@ void main() {
       final store = AppStore(today: DateTime(2027, 1, 1));
       expect(await store.loadCalendarRange('2027-01-01', '2027-01-31'), isNull);
       expect(store.calendar, isNull);
+      store.dispose();
+    });
+  });
+
+  group('AppStore calendar cache', () {
+    test('a ledger reload clears cached ranges and bumps the revision', () async {
+      final remote = _SnapshotRemote();
+      final store = AppStore(today: DateTime(2027, 1, 1));
+      await store.attachRemote(remote);
+      expect(store.dataRevision, 1);
+
+      final first = await store.loadCalendarRange('2027-01-01', '2027-01-31');
+      expect(first, isNotNull);
+      expect(remote.calendarCalls, 1);
+      await store.loadCalendarRange('2027-01-01', '2027-01-31');
+      expect(remote.calendarCalls, 1);
+
+      await store.refresh();
+      expect(store.dataRevision, 2);
+      expect(store.calendar!.cache.length, 0);
+
+      final afterWrite = await store.loadCalendarRange('2027-01-01', '2027-01-31');
+      expect(afterWrite, isNotNull);
+      expect(remote.calendarCalls, 2);
+
+      store.detachRemote();
       store.dispose();
     });
   });
