@@ -853,13 +853,20 @@ class AppStore extends ChangeNotifier {
   }
 
   /// Build a task from the composer's sentence, mirroring `logComp`.
-  void logCapture(String text, {bool forceFlag = false, bool forceRemind = false}) {
+  void logCapture(
+    String text, {
+    bool forceFlag = false,
+    bool forceRemind = false,
+    String recurrenceAnchor = 'fixed',
+    DateTime? recurrenceEnd,
+  }) {
     final parsed = parseCapture(text);
     if (parsed.isEmpty) return;
     final category = categoryFor(
       cats.where((c) => !c.archived).toList(),
       parsed.categoryName,
     );
+    final rec = Recurrence.fromLabel(parsed.rec);
     addTask(
       title: parsed.title,
       cat: category?.id,
@@ -867,7 +874,9 @@ class AppStore extends ChangeNotifier {
       time: parsed.time,
       flag: parsed.flag || forceFlag,
       remind: parsed.remind || forceRemind,
-      rec: Recurrence.fromLabel(parsed.rec),
+      rec: rec,
+      recurrenceAnchor: rec == Recurrence.none ? 'fixed' : (recurrenceAnchor == 'completion' ? 'completion' : 'fixed'),
+      recurrenceEnd: rec == Recurrence.none ? null : recurrenceEnd,
     );
   }
 

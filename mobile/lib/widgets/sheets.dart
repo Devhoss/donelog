@@ -11,6 +11,7 @@ import '../data/app_store.dart';
 import '../data/app_tab.dart';
 import '../data/capture_parse.dart';
 import '../data/models.dart';
+import '../data/recurrence_math.dart';
 import '../theme/app_theme.dart';
 import '../theme/tokens.dart';
 import '../util/dates.dart';
@@ -41,6 +42,8 @@ class _ComposerSheetState extends State<_ComposerSheet> {
   TextEditingController? _controller;
   bool _flag = false;
   bool _remind = false;
+  String _anchor = 'fixed';
+  DateTime? _endDate;
 
   @override
   void dispose() {
@@ -66,8 +69,30 @@ class _ComposerSheetState extends State<_ComposerSheet> {
     setState(() {});
   }
 
-  void _log() {
-    widget.store.logCapture(_controller?.text ?? '', forceFlag: _flag, forceRemind: _remind);
+  /// The date the first repeat lands on: the parsed/prefilled due date, or
+  /// today when the sentence has none yet.
+  DateTime _initialRecurrenceDay(AppStore store, CaptureParse parsed) =>
+      dateOnly(resolveDate(parsed.dateText, store.today) ?? widget.date ?? store.today);
+
+  Future<void> _pickEndDate(DateTime earliest) async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _endDate == null || _endDate!.isBefore(earliest) ? earliest : _endDate!,
+      firstDate: earliest,
+      lastDate: DateTime(earliest.year + 10, 12, 31),
+    );
+    if (picked != null && mounted) setState(() => _endDate = dateOnly(picked));
+  }
+
+  void _log(bool endInvalid, CaptureParse parsed) {
+    if (endInvalid) return;
+    widget.store.logCapture(
+      _controller?.text ?? '',
+      forceFlag: _flag,
+      forceRemind: _remind,
+      recurrenceAnchor: _anchor,
+      recurrenceEnd: parsed.rec.isEmpty ? null : _endDate,
+    );
     Navigator.of(context).pop();
   }
 
@@ -80,7 +105,9 @@ class _ComposerSheetState extends State<_ComposerSheet> {
       ..text = widget.date == null ? '' : '${captureDatePhrase(widget.date!, widget.store.today)} ');
     final parsed = parseCapture(controller.text);
     final cat = categoryFor(activeCats, parsed.categoryName);
-    final canLog = !parsed.isEmpty;
+    final initialDay = _initialRecurrenceDay(store, parsed);
+    final endInvalid = parsed.rec.isNotEmpty && _endDate != null && _endDate!.isBefore(initialDay);
+    final canLog = !parsed.isEmpty && !endInvalid;
 
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
@@ -110,7 +137,7 @@ class _ComposerSheetState extends State<_ComposerSheet> {
                       hintStyle: logText(size: 22, weight: 500, color: t.faint),
                     ),
                     onChanged: (_) => setState(() {}),
-                    onSubmitted: (_) => canLog ? _log() : null,
+                    onSubmitted: (_) => canLog ? _log(endInvalid, parsed) : null,
                   ),
                   const SizedBox(height: 12),
                   Wrap(
@@ -144,6 +171,83 @@ class _ComposerSheetState extends State<_ComposerSheet> {
                   ),
                   const SizedBox(height: 14),
                   _ParseHint(parsed: parsed, cat: cat, flag: _flag, remind: _remind),
+                  if (parsed.rec.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    Text(
+                      'NEXT INSTANCE',
+                      style: logText(size: 10.5, mono: true, letterSpacing: 1.2, color: t.faint),
+                    ),
+                    const SizedBox(height: 6),
+                    MiniSeg<String>(
+                      options: const [('fixed', 'fixed date'), ('completion', 'from completion')],
+                      value: _anchor,
+                      scroll: false,
+                      onChanged: (value) => setState(() => _anchor = value),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'SERIES ENDS',
+                            style: logText(size: 10.5, mono: true, letterSpacing: 1.2, color: t.faint),
+                          ),
+                        ),
+                        Text(
+                          _endDate == null
+                              ? 'optional'
+                              : '${monthShort[_endDate!.month - 1]} ${_endDate!.day}, ${_endDate!.year}',
+                          style: logText(size: 12, color: _endDate == null ? t.faint : t.text),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 7,
+                      runSpacing: 7,
+                      children: [
+                        _Toggle(
+                          label: 'In 1 week',
+                          active: _endDate == _quickEnd(initialDay, days: 7),
+                          onTap: () => setState(() => _endDate = _quickEnd(initialDay, days: 7)),
+                        ),
+                        _Toggle(
+                          label: 'In 1 month',
+                          active: _endDate == _quickEnd(initialDay, months: 1),
+                          onTap: () => setState(() => _endDate = _quickEnd(initialDay, months: 1)),
+                        ),
+                        _Toggle(
+                          label: 'In 3 months',
+                          active: _endDate == _quickEnd(initialDay, months: 3),
+                          onTap: () => setState(() => _endDate = _quickEnd(initialDay, months: 3)),
+                        ),
+                        _Toggle(
+                          label: 'In 1 year',
+                          active: _endDate == _quickEnd(initialDay, years: 1),
+                          onTap: () => setState(() => _endDate = _quickEnd(initialDay, years: 1)),
+                        ),
+                        _Toggle(
+                          label: _endDate == null ? 'Pick date…' : 'Change date',
+                          active: false,
+                          onTap: () => _pickEndDate(initialDay),
+                        ),
+                        if (_endDate != null)
+                          _Toggle(
+                            label: 'No end date',
+                            active: false,
+                            onTap: () => setState(() => _endDate = null),
+                          ),
+                      ],
+                    ),
+                    if (endInvalid)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          'End date is before the first repeat.',
+                          style: logText(size: 11.5, color: t.danger),
+                        ),
+                      ),
+                  ],
                 ],
               ),
             ),
@@ -159,7 +263,7 @@ class _ComposerSheetState extends State<_ComposerSheet> {
               kind: LogButtonKind.primary,
               expand: true,
               enabled: canLog,
-              onTap: _log,
+              onTap: () => _log(endInvalid, parsed),
             ),
           ),
         ],
@@ -167,6 +271,9 @@ class _ComposerSheetState extends State<_ComposerSheet> {
     );
   }
 }
+
+DateTime _quickEnd(DateTime start, {int years = 0, int months = 0, int days = 0}) =>
+    DateTime.parse(addCivilDate(isoDay(start), years: years, months: months, days: days));
 
 class _Toggle extends StatelessWidget {
   const _Toggle({
